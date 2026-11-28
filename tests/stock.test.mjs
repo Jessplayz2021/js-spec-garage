@@ -154,6 +154,38 @@ test('FH6 fetch: one polite request with a generic User-Agent, the fallback URL 
   await assert.rejects(fetchFh6Page({ fetchImpl: async () => { throw new Error('offline'); } }), /Save the page from your browser/);
 });
 
+test('FH6 fetch: an endless or oversized reply is cut off at the cap, not read into memory first', async () => {
+  let pulled = 0;
+  const endless = () => new Response(new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(64 * 1024)); } }), { status: 200 });
+  await assert.rejects(fetchFh6Page({ fetchImpl: async () => endless(), urls: [FH6_URLS[0]], maxBytes: 1024 * 1024 }), /the page was too big/);
+  assert.ok(pulled <= 20, `stopped after ${pulled} chunks of 64 KB`);
+  // A declared length over the cap is refused without reading at all.
+  pulled = 0;
+  const declared = new Response(new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(10)); } }), { status: 200, headers: { 'content-length': String(9 * 1024 * 1024) } });
+  await assert.rejects(fetchFh6Page({ fetchImpl: async () => declared, urls: [FH6_URLS[0]] }), /too big/);
+  assert.ok(pulled <= 1);
+  // A real streamed page under the cap still comes through whole.
+  const got = await fetchFh6Page({ fetchImpl: async () => new Response(SAMPLE, { status: 200 }) });
+  assert.equal(got.text, SAMPLE);
+});
+
+test('FH6 parser: broken HTML is read in one pass, so a hostile page can\'t hang the server', () => {
+  // Thousands of rows with no closing tags used to take tens of seconds (each one scanned to the end).
+  const unclosed = `<table>${'<tr><td>Alder<td>1972 Alder Sprint GT<td>Classic<td>512 B'.repeat(20_000)}</table>`;
+  let t0 = performance.now();
+  const p = parseFh6(unclosed);
+  assert.ok(performance.now() - t0 < 2000, `${Math.round(performance.now() - t0)} ms`);
+  assert.equal(p.rows, 20_000, 'a missing </td> or </tr> ends the cell or row where the next one starts');
+  assert.equal(p.cars.length, 1, 'the rest are duplicates');
+  t0 = performance.now();
+  parseFh6(`<table><tr>${'<td'.repeat(200_000)}</table><p>${'<'.repeat(500_000)}`);
+  assert.ok(performance.now() - t0 < 2000, 'stray "<" with no ">"');
+  // <track>, <thead> and <tbody> are not rows or cells.
+  const tricky = parseFh6('<table><thead><tr><th>Make</th><th>Car Name</th><th>Car Type</th><th>Car Class</th></tr></thead><tbody><track><tr><td>M</td><td>2020 Real Car</td><td>T</td><td>650 A</td></tr></tbody></table>');
+  assert.deepEqual(tricky.cars.map((c) => c.name), ['2020 Real Car']);
+  assert.equal(tricky.rows, 1);
+});
+
 // ---------- the stock pool and From-stock deals ----------
 
 const FH6 = parseFh6(SAMPLE).cars;
