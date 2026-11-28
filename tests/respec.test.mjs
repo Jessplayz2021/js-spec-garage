@@ -8,7 +8,7 @@ import { classForPi, bandFor } from '../lib/classes.mjs';
 import { createRng, dailySeed } from '../lib/rng.mjs';
 import {
   respecSheet, respecTargets, pickTarget, dealRespec, computeBuild, checkChoice, resolveOptions, cheapestBuild, cheapestInWindow,
-  labourFor, partCost, lockProblem, limitsFor, startChoices, respecBrief, RESPEC_DOWN, RESPEC_UP, LABOUR_MIN, HAND_MIN, HAND_MAX,
+  labourFor, partCost, lockProblem, limitsFor, startChoices, respecBrief, RESPEC_DOWN, RESPEC_UP, RESPEC_BUDGET, LABOUR_MIN, HAND_MIN, HAND_MAX,
 } from '../lib/garage.mjs';
 import { fitModel, predictRespec, predict, respecBand, curveSlope, smoothCurveAt, bandAt, adjustmentChanges, adjustments, RESPEC_NOISE_S, RESPEC_FLOOR_S } from '../lib/model.mjs';
 import { earnedAchievements, scoreRun, ACHIEVEMENTS, shareCard, OVERKILL_PI } from '../lib/achievements.mjs';
@@ -88,6 +88,24 @@ test('the dealt target comes with a budget that can afford it, but not lavishly'
     assert.ok(b.ok, `${car.car}: cheapest plan fits`);
     assert.equal(lockProblem(b, target), '');
   }
+});
+
+test('every target can be afforded: a low-D build pushed up to C never gets a target dearer than the biggest budget', () => {
+  // The fixture board has nothing under 376 PI. Lower down, adding 100+ PI can cost 80,000 CR,
+  // more than the 60,000 CR a re-spec budget is capped at.
+  let ups = 0;
+  for (let pi = 280; pi <= 335; pi += 1) {
+    for (const name of ['Test RWD', '2015 Audi RS6']) {
+      const car = respecSheet(boardCars([{ car: name, pi, timeMs: 150_000 }])[0]);
+      for (const t of respecTargets(car)) {
+        if (t.dir === 'up') ups++;
+        assert.ok(cheapestInWindow(car, t.min, t.pi) <= RESPEC_BUDGET.max, `${name} ${pi} → ${t.label}`);
+      }
+      const pick = pickTarget(car, createRng(pi));
+      if (pick) assert.ok(pick.budget >= pick.cheapest && pick.budget <= RESPEC_BUDGET.max, `${name} ${pi}: ${pick.budget} for ${pick.cheapest}`);
+    }
+  }
+  assert.ok(ups > 0, 'low-D builds still get up targets');
 });
 
 test('re-spec deals: 3-5 real builds, each with its own target and budget, both directions seen', () => {
