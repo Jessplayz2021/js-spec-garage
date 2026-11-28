@@ -405,10 +405,31 @@ async function startGarage(t, remote) {
   return p;
 }
 
-test('remote: loopback still works, and Tailscale headers on it are ignored', async (t) => {
+test('remote: loopback still works', async (t) => {
   const p = await startGarage(t, REMOTE);
   assert.equal((await raw(p, '/health')).status, 200);
-  assert.equal((await raw(p, '/api/status', { headers: { host: `localhost:${p}`, 'Tailscale-User-Login': 'someone@else.com' } })).status, 200);
+  assert.equal((await raw(p, '/api/status', { headers: { host: `localhost:${p}` } })).status, 200);
+});
+
+test('remote: a loopback Host sent through Tailscale Serve is not "this PC", whoever is signed in', async (t) => {
+  // Serve keeps whatever Host the tailnet client sent and always adds these headers (checked
+  // against tailscale 1.104.7), so a loopback Host that arrives with any proxy header is refused.
+  const p = await startGarage(t, REMOTE);
+  const serve = { 'Tailscale-Headers-Info': 'https://tailscale.com/s/serve-headers', 'X-Forwarded-For': '100.64.0.9', 'X-Forwarded-Host': `127.0.0.1:${p}`, 'X-Forwarded-Proto': 'https' };
+  for (const extra of [
+    { ...serve, 'Tailscale-User-Login': 'someone@else.com' },
+    { ...serve, 'Tailscale-User-Login': ME }, // even the allowed login: from the tailnet, use the tailnet name
+    serve, // a tagged device: no identity at all
+    { 'X-Forwarded-For': '100.64.0.9' }, { 'Tailscale-User-Login': ME }, { Forwarded: 'for=100.64.0.9' }, { Via: '1.1 proxy' }, { 'X-Real-IP': '100.64.0.9' },
+    { Tailscale_User_Login: ME }, { X_Forwarded_For: '100.64.0.9' }, { X_Real_IP: '100.64.0.9' }, // underscore spellings
+  ]) {
+    for (const loopback of [`127.0.0.1:${p}`, `localhost:${p}`]) {
+      assert.equal((await raw(p, '/api/status', { headers: { host: loopback, ...extra } })).status, 421, `${loopback} ${JSON.stringify(extra)}`);
+    }
+  }
+  // The way in from the tailnet is the tailnet name, with the same Serve headers.
+  assert.equal((await raw(p, '/api/status', { headers: { host: `${TAILNET}:${p}`, ...serve, 'X-Forwarded-Host': `${TAILNET}:${p}`, 'Tailscale-User-Login': ME } })).status, 200);
+  assert.equal((await raw(p, '/api/status', { headers: { host: `${TAILNET}:${p}`, ...serve, 'X-Forwarded-Host': `${TAILNET}:${p}`, 'Tailscale-User-Login': 'someone@else.com' } })).status, 403);
 });
 
 test('remote: tailnet host + allowed login gets in; writes still need the app header', async (t) => {

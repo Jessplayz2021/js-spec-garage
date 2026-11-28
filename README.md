@@ -260,7 +260,8 @@ You can play from your phone over your own tailnet. It's private: only the Tails
 3. On the phone (signed in to Tailscale), open **https://your-pc.your-tailnet.ts.net:4185/**, or tap Open on the hub.
 
 **How it decides.** Garage still only listens on `127.0.0.1`. Tailscale Serve forwards to it, keeps the original `Host` header and adds `Tailscale-User-Login`, the tailnet user who made the request. Serve removes any copy the client sent.
-- `Host: 127.0.0.1:4185` or `localhost:4185`: allowed, as before. Any `Tailscale-*` headers are ignored.
+- `Host: 127.0.0.1:4185` or `localhost:4185` with no proxy headers: allowed, as before (this PC).
+- A loopback `Host` that arrives with proxy headers (`Tailscale-*`, `X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`, or their underscore spellings): **421**. Serve passes the client's `Host` through untouched, so without this any tailnet device could send `Host: 127.0.0.1:4185` and be treated as this PC. Serve always adds `X-Forwarded-For`, so this can't be dodged through Serve.
 - `Host: your-pc.your-tailnet.ts.net:4185` with a login from `allowedLogins` (case doesn't matter): allowed.
 - That same host with any other login, or none: **403** "This app is private."
 - Anything else, including the tailnet name on the wrong port: **421**, as before.
