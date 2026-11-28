@@ -2,34 +2,36 @@
 
 > Front grip. Rear problems.
 
-A car-building draft game played on your own Matsumi Climb data. You're dealt a budget, a PI cap and a hand of cars off your JS SPEC // MATSUMI board. You buy parts, lock in, and a model fitted on your real runs predicts your Matsumi time and where it would land on the board. Then you go and set it for real and see if you beat the call. The starting tune comes from JS SPEC // TUNE's own maths. It needs only plain Node: no npm install, and your data stays on this PC.
+A car-building draft game played on your own Matsumi Climb data. Every car on your JS SPEC // MATSUMI board is already a modified JS Spec build, so there are two ways to play: **Re-spec** a real build to a new class (strip parts to take it down, add parts to push it up), or build a car **From stock** towards a class cap. You lock in, and a model fitted on your real runs predicts your Matsumi time and where it would land on the board. Then you go and set it for real and see if you beat the call. The starting tune comes from JS SPEC // TUNE's own maths. It needs only plain Node: no npm install, and your data stays on this PC.
 
 It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https://github.com/Jessplayz2021): Matsumi (the run board), Tune (the tuning calculator), Garage Draft and a hub that ties them together. Each one runs on your own PC, listens only on `127.0.0.1` and needs nothing but Node.
 
-![The lobby: daily draft or random deal](docs/screenshots/lobby.png)
+![The lobby: the mode picker, then a daily or a random deal](docs/screenshots/lobby.png)
 
 ## Features
 
-- **Daily and free drafts.** A seeded daily deal (same board, same day, same cards) or a random one, each with a PI cap, a budget and 3–5 cars off your board.
-- **A real build screen.** Ten part categories with PI and credit costs, budget and cap meters, and a balance meter for the "JS Spec" handling zone.
-- **An honest prediction.** A median isotonic curve fitted on your own runs, documented adjustments, a ± band from leave-one-out errors, and where the time would land on your board.
+- **Two modes.** *Re-spec* (the default) deals your real builds as they stand, each with a new class target. *From stock* deals stock cars from the official FH6 car list or your own stock specs.
+- **Daily and free drafts** in both modes. A seeded daily deal (same board, same day, same cards) or a random one.
+- **A real build screen.** Ten part categories with PI and credit costs, budget and PI meters, and a balance meter for the "JS Spec" handling zone. In a re-spec every option is priced from what's on the car now.
+- **An honest prediction.** A re-spec starts from your real time; From stock uses a median isotonic curve fitted on your runs. Documented adjustments, a ± band you can trace, and where the time would land on your board.
+- **Stock specs** for each car (class, PI, drivetrain, optional power and weight), filled in from the FH6 list or by you, once per car.
 - **A starting tune** for the exact build, using JS SPEC // TUNE's maths (when Tune is installed next to it).
-- **Scoring, streaks and 12 trophies** once you log the real time, plus a copyable result card.
+- **Scoring, streaks and 15 trophies** once you log the real time, plus a copyable result card.
 - **About the model:** the curve, its error on your board and every run, live.
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
 
-| Pick a car | Build it |
+| Pick a build | Re-spec it |
 |---|---|
-| ![Deal: four cars under an S2 900 cap](docs/screenshots/deal.png) | ![Build: parts, budget, PI and balance meters](docs/screenshots/build.png) |
+| ![Re-spec deal: four real builds, each with a new class target](docs/screenshots/deal.png) | ![Re-spec build: parts priced from what's fitted, budget, PI target window and balance meters](docs/screenshots/build.png) |
 
 | The prediction | About the model |
 |---|---|
-| ![Predicted time, band and board placement](docs/screenshots/predict.png) | ![Time against PI with the fitted curve](docs/screenshots/model.png) |
+| ![Predicted time from the real run, band and board placement](docs/screenshots/predict.png) | ![Time against PI with the fitted curve](docs/screenshots/model.png) |
 
 <img src="docs/screenshots/phone.png" alt="The lobby on a phone-sized screen" width="280">
 
-The screenshots use the test fixture board (`tests/fixtures/runs.json`) and a throwaway data file.
+The screenshots use the test fixture board (`tests/fixtures/runs.json`, with a few made-up status labels) and a throwaway data file.
 
 ## Run it
 
@@ -60,19 +62,43 @@ node server.mjs
 
 ## How to play
 
-1. **Deal.** Pick **Daily draft** (`D`) or **Free draft** (`F`).
-   - **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. You get one go per day.
-   - **Free** is a random seed every time. Re-deal as often as you like.
-   - Each deal gives you a **PI cap** (a class from your board, for example "S1 800"), a **budget** (18,000–55,000 CR) and **3–5 cars** from your board. Each card shows the car's detuned starting PI, power, weight and drivetrain, plus your real best time in it. A drivetrain with a `?` is a guess, because your board doesn't record one.
-   - Pick a card (`1`–`5`, or click it) and draft it (`Enter`).
-2. **Build.** Buy one option in each category: engine, aspiration, weight reduction, tyre compound, tyre width, aero, drivetrain swap, transmission, and brakes and suspension.
-   - Every option shows its PI and its credit cost. Anything that would bust the budget or the cap is flagged ahead of time. If you pick it anyway, it's refused and the meter shakes.
-   - PI left under the cap is pace left on the table. But grip beats power on a climb, and a car that's power-heavy or short on power for its PI loses time.
-   - The **balance meter** shows rotation, from "pushes" to "loose", and front bite. Land in the **JS zone** for the JS Spec bonus.
-   - `L` locks it in.
-3. **Predict.** The predicted time rolls in, with an honest ± band and where it would slot into your real board (for example "#14 of 100 overall, #3 in S1"). Underneath you get the board around that slot and a line-by-line breakdown of how the model got there.
+Pick a **mode** in the lobby (`R` / `S`, or click). Garage remembers the last one you played.
+
+- **Re-spec** (default): your real builds, new class targets. The call starts from your real time.
+- **From stock**: stock cars from the FH6 list or your own stock specs, upgraded towards a class cap. The call comes from the PI curve.
+
+Then pick **Daily draft** (`D`) or **Free draft** (`F`).
+
+- **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. Each mode has its own daily, one go each per day.
+- **Free** is a random seed every time. Re-deal as often as you like.
+
+### Re-spec
+
+1. **Deal.** 3–5 real builds off your board, as they stand: car, its recorded class, PI and real time, plus its status label if it has one (run notes stay out of it). Each comes with a **new class target**, always a different class: for example "Take your S2 876 Saleen S7 down to S1 800" or "Push the 2001 Audi rs4 (S1 745) up to S2 835". Going down, the target cap is 15–130 PI under the build; going up, 20–120 over it, and only targets the parts catalogue can actually reach are dealt (X is never a target: it's one exact PI). Each build has its own budget, sized from the cheapest way to hit the target.
+2. **Re-spec.** The board doesn't record which parts a build has, so Garage assumes a typical JS Spec parts list for its class (always the same one for the same build) and you work in deltas from it. Each category shows what's **on the car**; pick anything else to strip or add.
+   - **Taking PI off costs labour**: a quarter of the dearer of the two parts, at least 500 CR. Nothing is refunded, as in the game. This keeps the budget a real limit when you go down, not just when you go up.
+   - **Putting PI on costs the new part's full price**, as From stock.
+   - You must land **inside the target class**, between its floor and the target cap (e.g. 701–800 for "S1 800"). The PI meter shows that window, where the build started and where it is now. While you're over a down target you can strip freely, but anything that adds PI is refused.
+   - `L` locks it in once you're in the window and inside the budget.
+3. **Predict.** "Your real time: 2:31.196 → predicted 2:23.4 at S2 801", with a tighter band than a fresh car gets, and a breakdown of every step (see [How the prediction works](#how-the-prediction-works)).
+
+### From stock
+
+1. **Deal.** A **PI cap** (a class your board races in), a **budget** (18,000–55,000 CR) and **3–5 stock cars** whose stock PI is 25–160 under the cap.
+   - Cars come from the **FH6 car list** (see [Data sources](#data-sources)) and your own **stock specs**. Your entries win, so a drivetrain you corrected sticks.
+   - With nothing entered and no list, the lobby says so plainly and offers three ways in: get the FH6 list, enter some stock specs, or deal your board cars and fill them in as they come up.
+   - The **first time a car without stock specs is dealt**, drafting it asks: "What's the stock class and PI of the 2017 Alfa Romeo Giulia Quadrifoglio? (from the game's car menu)". Your answer is remembered. Filling it in mid-deal never reshuffles the hand.
+   - **Filters** (car type, country, decade, and "also deal my board cars") sit in a collapsible panel on the deal screen. Filtered dailies are still seeded by the date.
+   - A drivetrain with a `?` is a guess from the car's name and type. "Stock specs" on the deal screen fixes it.
+2. **Build.** From stock, buy one option in each category: engine, aspiration, weight reduction, tyre compound, tyre width, aero, drivetrain swap, transmission, and brakes and suspension. Anything that would bust the budget or the cap is flagged ahead of time, and refused if you pick it anyway.
+3. **Predict.** The existing PI-curve model at the finished build's PI. If the car has never been on your board it says "No Matsumi time for this car yet"; if it has, it shows that run but doesn't use it (that was a modified build).
+
+### Then, in both modes
+
 4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune. Tune can't take prefilled values, so type in the car numbers shown at the top.
-5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate.
+5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate. History records the mode of every draft.
+
+The **Stock specs** page lists every car you've entered (edit or delete), your board cars that still need specs, and the FH6 list: when it was fetched, a search to fix a car's details, and the button to get or update it.
 
 ### The JS Spec
 
@@ -88,7 +114,9 @@ Each option's PI is fixed for a given car and adds up across options:
 
 Power and weight effects multiply, so their log-PI adds exactly. The order you fit parts in never matters. For example, a race engine (+28% power) is +43 PI and race weight reduction (−13%) is +25 PI. Grip PI: semi-slicks +22, slicks +36, street tyres −20 (a downgrade that frees up PI), race brakes and suspension +15, full race aero +16. An AWD swap is +12 PI before its 4% weight penalty.
 
-A car's starting PI is the cap minus 45–130, minus a quarter of how far its board PI sits under the cap. Its starting power is `35 × e^(PI/320)` hp per tonne, times a fixed per-car "character" factor of 0.88–1.12, times its weight.
+**From stock**, a car starts at its real stock PI. Unless you gave its power and weight, its weight comes from a small lookup by name (1,500 kg otherwise) and its power is `35 × e^(PI/320)` hp per tonne, times a fixed per-car "character" factor of 0.88–1.12, times its weight.
+
+**In a re-spec**, the build's PI is its board PI exactly. Garage works back from the assumed parts list to a "stock-equivalent" PI (board PI minus the parts' PI, never under 100), and sets power so the build carries `35 × e^(PI/320)` hp per tonne times its character factor *at its board PI*. Then every change is the same log-additive maths as above.
 
 ### Trophies
 
@@ -106,12 +134,15 @@ A car's starting PI is the cap minus 45–130, minus a quarter of how far its bo
 | 🔥 Hat-trick | Beat the prediction three drafts in a row |
 | 📅 Daily driver | Finish a daily draft |
 | 🌀 Rear problems (the bad kind) | Run a build with rotation 5 or more |
+| 🪛 Detuned and still dangerous | Take a build down a class in a re-spec and still beat the prediction |
+| 💥 Overkill | Push a build up 75+ PI in a re-spec and run it |
+| 🩺 Surgeon | Land a re-spec exactly on its target PI and inside the band |
 
 A **streak** counts the drafts in a row where you beat the prediction.
 
 ## How the prediction works
 
-It's all in [`lib/model.mjs`](lib/model.mjs): pure functions, unit-tested, and no black box.
+It's all in [`lib/model.mjs`](lib/model.mjs): pure functions, unit-tested, and no black box. **From stock** uses steps 1–3. **Re-spec** starts from your real run instead (step 4).
 
 1. **The curve.** Time against PI over every run on your board, fitted by **median isotonic regression**. That's pool-adjacent-violators, pooling blocks by their median rather than their mean. It's monotonic by construction, so more PI is never slower. It's also robust, so one sleeper build (a 1,750 hp Lincoln, say) can't drag it around. Fitted blocks are joined by straight lines. Below your lowest-PI run, the curve carries on along the first segment's slope. Above your highest, it stays flat.
 2. **The adjustments.** Documented percentage nudges, capped at ±6% in total:
@@ -129,6 +160,15 @@ It's all in [`lib/model.mjs`](lib/model.mjs): pure functions, unit-tested, and n
    Your board has no drivetrain or power data, so these are **priors**, not fitted values. The page says so.
 3. **The band.** For a build at PI *p*: take the 20 runs nearest *p*, use their **leave-one-out** errors (each run predicted by a curve fitted without it), and take the 80th percentile of how far off they were. The band is never under 0.75 s. Half of whatever the adjustments moved the time is then added, because they're uncalibrated.
 
+4. **Re-spec: anchored on your real run.**
+
+   `predicted = (real time + slope × PI change) × (1 + change in adjustments %)`
+
+   - **Slope**: how fast the fitted curve falls across the change, measured on the curve smoothed by a 40-PI moving average. A moving average of a curve that never rises never rises either, so more PI is still never slower, and one noisy knot can't make the slope silly. For a small change it's the slope at that point; for a big one it's essentially the curve's own drop.
+   - **Adjustments**: the same table as above, but only the *difference* between the build as it was and as it is now, because your real time already contains the old build's nudges. Swap slicks for semis and that's +0.5%; lose the JS Spec and the −0.4% goes.
+   - **Band**: the From-stock band is mostly "how far does a car sit from the curve", which is the car, its tune and you: things the curve can't know. A re-spec has *measured* all that, because it's in the real time. What's left is run-to-run noise in one real run (0.6 s) and error in the slope, which grows with the size of the change (0.03 s per PI). They combine as `√(0.6² + (0.03 × ΔPI)²)`, never under 0.5 s and never wider than the curve band at the new PI, plus half of what the adjustment change moved the time. The total is capped at the From-stock band for the same build, so a re-spec band is never wider. On the test board at PI 840: ±0.6 s for no change, ±0.85 s for 20 PI, ±1.6 s for 50, and the full ±2.7 s curve band from about 90 PI.
+   - **Honest note**: those two numbers are priors. Your board has no repeat runs of one *unchanged* build to fit them on. What it does have is 24 pairs of runs of the same car, and predicting one from the other by this rule misses by 2.81 s on average, against 2.33 s for the plain curve. Those pairs are *different builds* of the car (a rebuild, a new tune), so they're a tough test of anchoring rather than a measure of a re-spec, but it's a reason to treat the tight band as "if you change only the parts you changed". **About the model** shows this number live.
+
 **Error on your real runs** (the 99-run snapshot in `tests/fixtures/runs.json`, all leave-one-out):
 
 | Measure | Value |
@@ -140,6 +180,7 @@ It's all in [`lib/model.mjs`](lib/model.mjs): pure functions, unit-tested, and n
 | In-sample mean miss (flatters it) | 1.94 s |
 | A straight least-squares line, for comparison | 2.24 s mean, 1.75 s median |
 | Ignoring PI altogether | 8.82 s |
+| Anchoring on another run of the same car (24 pairs, different builds) | 2.81 s (plain curve on those: 2.33 s) |
 
 Honest note: a straight line has a slightly lower *mean* miss because it's less thrown by a couple of big outliers. The isotonic curve has the lower *typical* miss, can't go the wrong way, and follows the board where it bends, like the jump from R to X. **About the model** in the app shows these numbers live for your current board, with a chart and a table of every run.
 
@@ -147,13 +188,26 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
 
 ## Your data
 
-- History, settings and trophies: `data/garage.json`. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
+- History, settings, trophies and your stock specs: `data/garage.json`. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
+- The FH6 car list, once you've downloaded it: `data/fh6-cars.json` (same atomic write; see [Data sources](#data-sources)).
 - Backups: `data/backups/`. One is taken before the first change each day, and the newest 30 are kept.
 - `data/` is git-ignored. So are screenshots from browser checks, in `.local-screens/`.
 - **Matsumi is read-only** to Garage. Garage reads the board from Matsumi's `GET /api/runs`, or from its `runs.json` when Matsumi is down, and never writes that file.
 - **Matsumi logging** is **off by default**. Turn it on in Settings and each finished draft gets an **"Also log this run to Matsumi"** button. Nothing is sent until you click it for that run, and each run can only be sent once. It POSTs to Matsumi's own `POST /api/runs` with Matsumi's `x-matsumi: 1` header and the body `{ car, pi, time, class, drivetrain, status: "JS Garage draft", notes, date }`. If Matsumi isn't running, it tells you so.
 - Your unfinished deal is kept in the browser between reloads. That's a convenience only.
 - The test fixture is a snapshot of a real board with only car, class, PI, time and drivetrain. Notes and statuses are left out on purpose.
+- Re-spec cards show a run's **status** label from your board. Run **notes** are never shown, stored in a draft or sent anywhere (Garage only reads them to spot a drivetrain, as before).
+
+## Data sources
+
+- **Your Matsumi board**, read-only, as above.
+- **The official Forza Horizon 6 car list** (`https://forza.net/en-GB/fh6cars`): make, name, car type, stock class and PI, country, collection and add-ons for several hundred cars. The list is **© Microsoft** and comes with no reuse licence, so **it is not included in this repo**. Garage downloads it from the official site **onto your own PC**, only when you ask:
+  - in the app: **Stock specs → Get the FH6 car list** (or "Import a saved page" if forza.net blocks the download: save the page from your browser and pick the file), or
+  - from a terminal: `npm run fh6` (or `npm run fh6 -- --from saved-page.html`).
+
+  It's one request with a generic `js-spec-garage/1.0` User-Agent (falling back to `https://forza.net/fh6cars` only if the first fails). The page is parsed defensively (its HTML table, the same table as Markdown, or a JSON data file); malformed rows are skipped and counted. The result is saved to `data/fh6-cars.json` (git-ignored) with the source URL and the fetch date, and a list with no cars never replaces a good one. The tests use a small hand-made fixture of made-up cars in the same format, never a copy of the real page.
+- **Drivetrain** isn't in the list, so it's guessed: the name first (`RWD`, `AWD`, `quattro`, `xDrive`, `4MATIC`, `4Motion`, `Q4`...), then Garage's own lookup of known cars, then the car type (rally, off-road and pickups AWD; hot hatches FWD), else RWD. Anything not read straight from the name is marked with `?`, and a correction you make is stored in your stock specs and wins.
+
 
 ## Configuration
 
@@ -173,7 +227,8 @@ Relative paths are relative to this folder. Restart Garage after editing. Enviro
 | Variable | `garage.local.json` key | Default | Purpose |
 |---|---|---|---|
 | `PORT` | | `4185` | Port |
-| `GARAGE_DATA` | | `data/garage.json` | Where history, settings and trophies live |
+| `GARAGE_DATA` | | `data/garage.json` | Where history, settings, trophies and stock specs live |
+| `GARAGE_FH6` | | `fh6-cars.json` next to the data file | Where the downloaded FH6 car list is kept |
 | `GARAGE_MATSUMI_URL` | `matsumiUrl` | `http://127.0.0.1:4174` | Matsumi's address (must be local) |
 | `GARAGE_MATSUMI_RUNS` | `matsumiRuns` | `../js-spec-matsumi/data/runs.json` | Matsumi's runs file, read when Matsumi is down (never written) |
 | `GARAGE_TUNE_LIB` | `tuneLib` | `../js-spec-tune/lib/tune.mjs` | Tune's maths file. If it's missing, the tune step says "Tune not found; open JS SPEC // TUNE" |
@@ -217,7 +272,7 @@ It only listens on `127.0.0.1`. Requests with any other `Host` header are refuse
 
 ## Privacy
 
-- Everything stays on your PC. Garage makes no calls to the internet: it only talks to Matsumi on `127.0.0.1` and reads Tune's maths file from disk.
+- Everything stays on your PC. Garage talks to Matsumi on `127.0.0.1` and reads Tune's maths file from disk. The **only** internet request it ever makes is the FH6 car list download, and only when you click "Get the FH6 car list" or run `npm run fh6`. It sends nothing about you: a plain GET with a generic User-Agent.
 - Your history (`data/`) and your paths (`garage.local.json`, or anything named `*.local.*`) are git-ignored.
 - The only thing it ever sends anywhere is the opt-in "log this run" request to your own local Matsumi.
 
@@ -225,8 +280,11 @@ It only listens on `127.0.0.1`. Requests with any other `Host` header are refuse
 
 ```text
 server.mjs             HTTP server + JSON API
-lib/garage.mjs         upgrade catalogue, build maths, limits, JS Spec, the deal (shared with the browser)
-lib/model.mjs          isotonic fit, bands, adjustments, prediction, board placement
+lib/garage.mjs         upgrade catalogue, build maths, re-spec pricing and targets, limits, JS Spec, both deals (shared with the browser)
+lib/model.mjs          isotonic fit, bands, adjustments, prediction, the anchored re-spec prediction, board placement
+lib/stockspecs.mjs     stock-spec validation (shared with the browser)
+lib/stockpool.mjs      the From-stock pool: FH6 list + your stock specs + board cars to fill in
+lib/fh6.mjs            FH6 car list: parser, drivetrain guess, download, atomic save, CLI (npm run fh6)
 lib/achievements.mjs   scoring, streaks, trophies, share card, hub summary (shared with the browser)
 lib/cars.mjs           car sheets from your board runs (drivetrain/weight/layout lookups)
 lib/rng.mjs            seeded RNG and the daily seed (shared with the browser)
@@ -237,7 +295,7 @@ lib/matsumi.mjs        read the board; the opt-in run logger
 lib/tunebridge.mjs     import Tune's maths and turn a build into Tune's input
 lib/remote.mjs         Tailscale remote-access rule (shared by every JS Spec app)
 public/                index.html, app.css, app.js - no framework, no build step
-tests/                 node:test suite (fake Matsumi server and fake Tune lib; never the real ones)
+tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
 ```
 
 ### API
@@ -247,14 +305,18 @@ tests/                 node:test suite (fake Matsumi server and fake Tune lib; n
 | `GET /health` | `{ ok: true, app: "js-spec-garage" }` |
 | `GET /api/summary` | `{ drafts, bestBeat, streak, ... }` for the hub |
 | `GET /api/status` | Board, Tune and settings status |
-| `GET /api/deal?mode=daily\|free[&seed=n]` | Deal a round |
+| `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
-| `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, seed, date, car, choices }` (rechecked on the server) |
+| `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts }` (rechecked on the server) |
 | `GET` / `DELETE /api/drafts/:id` | One draft / bin it |
 | `GET /api/drafts/:id/tune` | Starting tune from Tune's maths |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
 | `POST /api/drafts/:id/matsumi` | Opt-in: log the run to Matsumi |
-| `GET` / `PUT /api/settings` | `{ matsumiLogging }` |
+| `GET` / `PUT /api/settings` | `{ matsumiLogging, game }` |
+| `GET` / `POST /api/stock-specs` | Your stock specs and the board cars still missing them / add or replace one `{ car, stockPi, stockClass?, drivetrain, hp?, kg? }` |
+| `DELETE /api/stock-specs?car=` | Forget one car's stock specs |
+| `GET /api/fh6[?q=]` | The FH6 list's status, filter choices, and up to 25 cars matching `q` |
+| `POST /api/fh6/import` | Download the FH6 list (body `{}`), or import a saved page (`{ html, name }`, up to 8 MB) |
 
 Every request except `GET` needs the header `x-garage: 1`.
 
