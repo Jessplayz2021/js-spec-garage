@@ -12,7 +12,7 @@ import { createServer, createBoard, loadLocalSettings } from '../server.mjs';
 import { Store } from '../lib/store.mjs';
 import { loadBoard, checkMatsumiUrl, matsumiRunFor } from '../lib/matsumi.mjs';
 import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
-import { resolveOptions } from '../lib/garage.mjs';
+import { resolveOptions, cheapestBuild } from '../lib/garage.mjs';
 import { loadRemote, parseRemote } from '../lib/remote.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -179,19 +179,33 @@ test('the server rejects builds over the budget or the PI cap', async () => {
 let played;
 
 test('full flow: draft, predict, tune, real run, achievements, history', async () => {
+  // The daily is a re-spec by default: a real build with a new class target.
   const d = (await raw(port, '/api/deal?mode=daily')).json.deal;
+  assert.equal(d.game, 'respec');
   const car = d.hand[0];
-  const r = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: { engine: 'street' } } });
+  // A build outside the target window is refused...
+  const stay = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: car.fitted } });
+  assert.equal(stay.status, 400);
+  assert.match(stay.json.error, /PI (over|short)/);
+  // ...the cheapest build inside it is fine.
+  const plan = cheapestBuild(car, car.target.min, car.target.pi);
+  const r = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: plan.choices } });
   assert.equal(r.status, 201, r.text);
   const draft = r.json.draft;
   assert.equal(draft.mode, 'daily');
-  assert.equal(draft.build.choices.engine, 'street');
-  assert.ok(draft.prediction.ms > 60_000 && draft.prediction.bandMs >= 750);
+  assert.equal(draft.game, 'respec');
+  assert.equal(draft.build.pi, plan.pi);
+  assert.equal(draft.build.credits, plan.credits);
+  assert.equal(draft.cap.label, car.target.label);
+  assert.equal(draft.prediction.anchored, true);
+  assert.equal(draft.prediction.realMs, car.realMs, 'anchored on the real run');
+  assert.ok(draft.prediction.bandMs <= draft.prediction.stockBandMs, 'tighter than a fresh car');
+  assert.ok(draft.prediction.ms > 60_000 && draft.prediction.bandMs >= 500);
   assert.ok(draft.placement.overall >= 1 && draft.placement.overallOf === 100);
   played = draft;
 
   // Only one daily per date.
-  const again = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: {} } });
+  const again = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: plan.choices } });
   assert.equal(again.status, 409);
   assert.equal((await raw(port, '/api/deal?mode=daily')).json.played, draft.id);
   assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: '2099-01-01', car: car.car } })).status, 400);

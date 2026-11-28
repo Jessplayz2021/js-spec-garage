@@ -8,10 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './lib/store.mjs';
 import { boardCars, carKey } from './lib/cars.mjs';
-import { deal, computeBuild, limitsOf } from './lib/garage.mjs';
-import { fitModel, predict, placement, curvePoints, bandAt } from './lib/model.mjs';
+import { deal, dealRespec, computeBuild, limitsFor, lockProblem } from './lib/garage.mjs';
+import { fitModel, predict, predictRespec, placement, curvePoints, bandAt } from './lib/model.mjs';
+import { stockPool, classWeights } from './lib/stockpool.mjs';
+import { specKey } from './lib/stockspecs.mjs';
+import { loadFh6, saveFh6, fetchFh6Page, fh6Facets, guessDrivetrain, DEFAULT_FH6_FILE } from './lib/fh6.mjs';
 import { scoreRun, streaks, earnedAchievements, summary } from './lib/achievements.mjs';
-import { dailySeed, randomSeed, isSeed, isDate, localDate } from './lib/rng.mjs';
+import { dailySeed, randomSeed, isSeed, isDate, localDate, hashString } from './lib/rng.mjs';
 import { parseTime } from './lib/time.mjs';
 import { loadBoard, logRun, checkMatsumiUrl, DEFAULT_MATSUMI_URL, DEFAULT_MATSUMI_FILE } from './lib/matsumi.mjs';
 import { loadTuneLib, tuneSheet, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
@@ -19,6 +22,7 @@ import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } fro
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 256 * 1024;
+const MAX_IMPORT = 8 * 1024 * 1024; // a saved FH6 page, imported from the browser
 const HOST = '127.0.0.1'; // never anything else
 const APP = 'js-spec-garage';
 
@@ -35,6 +39,7 @@ const STATIC = {
   '/lib/rng.mjs': ['lib/rng.mjs', JS],
   '/lib/time.mjs': ['lib/time.mjs', JS],
   '/lib/achievements.mjs': ['lib/achievements.mjs', JS],
+  '/lib/stockspecs.mjs': ['lib/stockspecs.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
@@ -54,7 +59,7 @@ function send(res, status, body, type = 'application/json; charset=utf-8', extra
   res.end(payload);
 }
 
-function readBody(req) {
+function readBody(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -62,10 +67,10 @@ function readBody(req) {
     req.on('data', (c) => {
       if (tooBig) return; // keep draining so the 413 reply still reaches the client
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         tooBig = true;
         chunks.length = 0;
-        reject(fail('That request is too big (256 KB max).', 413));
+        reject(fail(`That request is too big (${Math.round(limit / 1024)} KB max).`, 413));
       } else chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -73,8 +78,8 @@ function readBody(req) {
   });
 }
 
-async function readJson(req) {
-  const buf = await readBody(req);
+async function readJson(req, limit) {
+  const buf = await readBody(req, limit);
   try {
     const v = JSON.parse(buf.toString('utf8') || '{}');
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
@@ -128,9 +133,17 @@ export function createServer({
   today = () => localDate(),
   guardHost = true,
   remote = REMOTE_OFF,
+  fh6File = DEFAULT_FH6_FILE,
+  fh6Fetch = globalThis.fetch,
 }) {
   let tuneCache = null;
   const getTune = async () => (tuneCache ??= await tune());
+  let fh6Cache = null;
+  const getFh6 = async () => (fh6Cache ??= await loadFh6(fh6File));
+  const fh6Meta = async () => {
+    const f = await getFh6();
+    return { available: f.available, count: f.count, fetchedAt: f.fetchedAt, source: f.source, sourceUpdated: f.sourceUpdated, reason: f.reason };
+  };
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -169,12 +182,33 @@ export function createServer({
     return b;
   }
 
-  function dealFor(b, mode, seed, date) {
-    return deal(b.cars, seed, { mode, date });
+  /** Deal options from a query string or a request body: the game and the From-stock extras. */
+  function dealOptions(get) {
+    const game = get('game') === 'stock' ? 'stock' : 'respec';
+    const str = (k) => String(get(k) ?? '').trim().slice(0, 80);
+    const decade = Number(get('decade'));
+    const opts = {
+      includeBoard: ['1', 'true', true].includes(get('board')),
+      type: str('type'),
+      country: str('country'),
+      decade: get('decade') && Number.isInteger(decade) && decade >= 1900 && decade < 2100 && decade % 10 === 0 ? decade : '',
+    };
+    return { game, opts: game === 'stock' ? opts : {} };
   }
 
-  function dailyPlayed(date) {
-    return store.drafts.find((d) => d.mode === 'daily' && d.date === date) ?? null;
+  /** Each game has its own daily seed, so the two dailies aren't the same shuffle. */
+  const seedForDaily = (date, game) => (game === 'respec' ? hashString(`js-spec-garage:daily:respec:${date}`) : dailySeed(date));
+
+  async function dealFor(b, { mode, game, seed, date, opts }) {
+    if (game === 'respec') return dealRespec(b.cars, seed, { mode, date });
+    const fh6 = await getFh6();
+    const pool = stockPool({ fh6: fh6.cars, specs: store.stockSpecs, board: b.cars, includeBoard: opts.includeBoard, filters: opts });
+    return { ...deal(pool, seed, { mode, date, classWeights: classWeights(b.cars) }), opts };
+  }
+
+  // Drafts saved before re-spec existed have no game ("classic"); they don't count against either daily.
+  function dailyPlayed(date, game) {
+    return store.drafts.find((d) => d.mode === 'daily' && d.date === date && d.game === game) ?? null;
   }
 
   async function api(req, res, url) {
@@ -197,7 +231,8 @@ export function createServer({
         tune: { available: t.available, reason: t.reason, url: tuneUrl },
         matsumiUrl,
         settings: store.settings,
-        dailyPlayed: dailyPlayed(d)?.id ?? null,
+        dailyPlayed: { respec: dailyPlayed(d, 'respec')?.id ?? null, stock: dailyPlayed(d, 'stock')?.id ?? null },
+        stock: { specs: Object.keys(store.stockSpecs).length, fh6: await fh6Meta(), boardMissing: b.cars.filter((c) => !store.stockSpecs[c.key]).length },
         summary: summary(store.drafts),
         unlocked: store.unlocked,
       });
@@ -217,14 +252,63 @@ export function createServer({
     if (parts[1] === 'deal' && parts.length === 2 && method === 'GET') {
       const b = await needBoard();
       const mode = url.searchParams.get('mode') === 'daily' ? 'daily' : 'free';
-      if (mode === 'daily') {
-        const date = today();
-        return send(res, 200, { deal: dealFor(b, 'daily', dailySeed(date), date), played: dailyPlayed(date)?.id ?? null });
+      const { game, opts } = dealOptions((k) => url.searchParams.get(k));
+      try {
+        if (mode === 'daily') {
+          const date = today();
+          return send(res, 200, { deal: await dealFor(b, { mode, game, seed: seedForDaily(date, game), date, opts }), played: dailyPlayed(date, game)?.id ?? null });
+        }
+        const given = url.searchParams.get('seed');
+        const seed = given === null ? randomSeed() : Number(given);
+        if (!isSeed(seed)) throw fail('Seed must be a whole number from 0 to 4294967295.');
+        return send(res, 200, { deal: await dealFor(b, { mode, game, seed, date: null, opts }), played: null });
+      } catch (err) {
+        if (err.code === 'no-stock-cars') return send(res, 409, { error: err.message, code: err.code });
+        throw err;
       }
-      const given = url.searchParams.get('seed');
-      const seed = given === null ? randomSeed() : Number(given);
-      if (!isSeed(seed)) throw fail('Seed must be a whole number from 0 to 4294967295.');
-      return send(res, 200, { deal: dealFor(b, 'free', seed, null), played: null });
+    }
+
+    // ---- stock specs ----
+    if (parts[1] === 'stock-specs' && parts.length === 2) {
+      if (method === 'GET') {
+        const b = await board.get();
+        const fh6 = await getFh6();
+        const fh6ByKey = new Map(fh6.cars.map((c) => [specKey(c.name), c]));
+        const specs = Object.entries(store.stockSpecs).map(([key, sp]) => ({ key, ...sp, onBoard: b.cars.some((c) => c.key === key), fh6: fh6ByKey.has(key) }))
+          .sort((x, y) => x.car.localeCompare(y.car, undefined, { sensitivity: 'base' }));
+        const missing = b.cars.filter((c) => !store.stockSpecs[c.key]).map((c) => {
+          const fc = fh6ByKey.get(c.key);
+          return { key: c.key, car: c.car, board: { pi: c.best.pi, class: c.best.class }, drivetrain: c.drivetrain, drivetrainSource: c.drivetrainSource, fh6: fc ? { stockPi: fc.stockPI, stockClass: fc.stockClass } : null };
+        });
+        return send(res, 200, { specs, missing, fh6: await fh6Meta() });
+      }
+      if (method === 'POST') return send(res, 200, { spec: await store.setStockSpec(await readJson(req)) });
+      if (method === 'DELETE') return send(res, 200, { spec: await store.removeStockSpec(specKey(url.searchParams.get('car'))) });
+    }
+
+    // ---- the FH6 car list (downloaded onto this PC only when you ask) ----
+    if (parts[1] === 'fh6' && parts.length === 2 && method === 'GET') {
+      const fh6 = await getFh6();
+      const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 80);
+      const matches = q.length >= 2 ? fh6.cars.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 25).map((c) => {
+        const dt = guessDrivetrain(c.name, c.type);
+        return { ...c, drivetrain: dt.drivetrain, drivetrainSource: dt.source, spec: store.stockSpecs[specKey(c.name)] ?? null };
+      }) : [];
+      return send(res, 200, { ...(await fh6Meta()), facets: fh6Facets(fh6.cars), matches });
+    }
+    if (parts[1] === 'fh6' && parts[2] === 'import' && parts.length === 3 && method === 'POST') {
+      const input = await readJson(req, MAX_IMPORT);
+      let text;
+      let source;
+      if (typeof input.html === 'string' && input.html.trim()) {
+        text = input.html;
+        source = `file: ${String(input.name ?? '').replace(/[^\w .()-]/g, '').slice(0, 80) || 'saved page'}`;
+      } else {
+        ({ text, url: source } = await fetchFh6Page({ fetchImpl: fh6Fetch }));
+      }
+      const data = await saveFh6(text, { file: fh6File, source });
+      fh6Cache = null;
+      return send(res, 200, { ...(await fh6Meta()), counts: data.counts });
     }
 
     // ---- settings ----
@@ -242,34 +326,46 @@ export function createServer({
         const input = await readJson(req);
         const b = await needBoard();
         const mode = input.mode === 'daily' ? 'daily' : 'free';
+        const { game, opts } = dealOptions((k) => (k === 'game' ? input.game : input.opts?.[k]));
         let seed;
         let date = null;
         if (mode === 'daily') {
           date = input.date;
           if (!isDate(date) || date > today()) throw fail('A daily draft needs a valid date that isn\'t in the future.');
-          if (dailyPlayed(date)) throw fail('You\'ve already played the daily draft for that date.', 409);
-          seed = dailySeed(date);
+          if (dailyPlayed(date, game)) throw fail('You\'ve already played that daily draft.', 409);
+          seed = seedForDaily(date, game);
         } else {
           seed = Number(input.seed);
           if (!isSeed(seed)) throw fail('Seed must be a whole number from 0 to 4294967295.');
         }
-        const d = dealFor(b, mode, seed, date);
+        let d;
+        try {
+          d = await dealFor(b, { mode, game, seed, date, opts });
+        } catch (err) {
+          throw err.code === 'no-stock-cars' ? fail('That deal no longer works with your stock specs. Deal again.', 409) : err;
+        }
         const car = d.hand.find((c) => c.key === carKey(input.car));
-        if (!car) throw fail('That car isn\'t in this deal (your Matsumi board may have changed). Deal again.', 409);
-        const build = computeBuild(car, input.choices, limitsOf(d));
-        if (build.overBudget) throw fail(`That build is ${build.overBudget.toLocaleString('en-GB')} CR over the budget.`);
-        if (build.overPi) throw fail(`That build is ${build.overPi} PI over the ${build.capPi} cap.`);
-        if (!build.ok) throw fail('That build isn\'t valid.');
-        const prediction = predict(b.model, build);
+        if (!car) throw fail('That car isn\'t in this deal (your Matsumi board or stock specs may have changed). Deal again.', 409);
+        if (car.needsSpecs) throw fail(`Fill in the stock specs for the ${car.car} first.`, 409);
+        const limits = limitsFor(d, car);
+        if (game === 'stock' && car.basePi >= limits.capPi) throw fail(`The ${car.car} is already ${car.basePi} PI stock, at or over the ${d.cap.label} cap. Pick another car.`, 409);
+        const build = computeBuild(car, input.choices, limits);
+        const problem = lockProblem(build, car.target ?? null);
+        if (problem) throw fail(`That build can't be locked in: ${problem}`);
+        const prediction = game === 'respec'
+          ? predictRespec(b.model, build, computeBuild(car, car.fitted), car.realMs)
+          : predict(b.model, build);
         const draft = {
           id: randomUUID(),
           mode,
+          game,
           seed,
           date: date ?? today(),
           createdAt: new Date().toISOString(),
-          cap: d.cap,
-          budget: d.budget,
+          cap: car.target ? { cls: car.target.cls, pi: car.target.pi, min: car.target.min, label: car.target.label } : d.cap,
+          budget: limits.budget,
           handSize: d.hand.length,
+          opts: game === 'stock' ? opts : undefined,
           car,
           choices: build.choices,
           build,
@@ -391,12 +487,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const tuneLib = process.env.GARAGE_TUNE_LIB ?? mine.tuneLib ?? DEFAULT_TUNE_LIB;
   const tuneUrl = process.env.GARAGE_TUNE_URL ?? mine.tuneUrl ?? DEFAULT_TUNE_URL;
   const store = await new Store(dataFile).load();
+  const fh6File = process.env.GARAGE_FH6 ?? path.join(path.dirname(path.resolve(dataFile)), 'fh6-cars.json');
   const board = createBoard(() => loadBoard({ url: matsumiUrl, file: matsumiFile }));
   const first = await board.get();
   const tune = await loadTuneLib(tuneLib);
 
   const remote = loadRemote();
-  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote });
+  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote, fh6File });
+  const fh6 = await loadFh6(fh6File);
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is busy - Garage is probably already running. Try http://127.0.0.1:${PORT}\n`);
     else console.error(err);
@@ -411,6 +509,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(`  Matsumi:     ${first.available ? `${first.runs.length} runs from ${first.source === 'api' ? matsumiUrl : matsumiFile} (read-only)` : first.reason}`);
     if (first.available && first.model) console.log(`  Model:       ${first.model.n} runs, leave-one-out error ±${first.model.metrics.looMae.toFixed(2)}s (mean)`);
     console.log(`  Tune:        ${tune.available ? tune.file : `${tune.reason} (${tuneLib})`}`);
+    console.log(`  FH6 list:    ${fh6.available ? `${fh6.count} cars, fetched ${String(fh6.fetchedAt).slice(0, 10)} (${fh6File})` : `${fh6.reason} Run npm run fh6 or use the Stock specs page.`}`);
+    console.log(`  Stock specs: ${Object.keys(store.stockSpecs).length}`);
     console.log(`  Ctrl+C to stop.\n`);
   });
 }

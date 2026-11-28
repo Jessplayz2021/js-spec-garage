@@ -7,11 +7,20 @@ import { hashString, mulberry32, createRng, dailySeed, isDate } from '../lib/rng
 import { boardCars, guessYear } from '../lib/cars.mjs';
 import { classForPi, expectedPW } from '../lib/classes.mjs';
 import {
-  CATEGORIES, K_PW, deal, resolveOptions, computeBuild, checkChoice, normaliseChoices, stockChoices, limitsOf, isJsSpec, HAND_MIN, HAND_MAX,
+  CATEGORIES, K_PW, deal, resolveOptions, computeBuild, checkChoice, normaliseChoices, stockChoices, limitsOf, isJsSpec, HAND_MIN, HAND_MAX, STOCK_ROOM,
 } from '../lib/garage.mjs';
+import { stockPool, classWeights } from '../lib/stockpool.mjs';
 
 const RUNS = JSON.parse(fs.readFileSync(new URL('./fixtures/runs.json', import.meta.url), 'utf8'));
 const CARS = boardCars(RUNS);
+
+// From-stock deals need stock specs. These are made up for the tests (70-159 PI under each board
+// build, seeded from the name), so the fixture itself stays car/class/PI/time/drivetrain only.
+const specsFor = (cars) => Object.fromEntries(cars.map((c) => [c.key, { car: c.car, stockPi: Math.max(100, c.best.pi - 70 - (hashString(c.key) % 90)), drivetrain: c.drivetrain, hp: null, kg: null }]));
+const poolFor = (cars) => stockPool({ specs: specsFor(cars), board: cars });
+const POOL = poolFor(CARS);
+const WEIGHTS = classWeights(CARS);
+const stockDeal = (seed, o = {}) => deal(POOL, seed, { classWeights: WEIGHTS, ...o });
 
 // ---------- RNG ----------
 
@@ -54,21 +63,22 @@ test('string hash is stable (pinned values) and the daily seed follows the date'
 });
 
 test('the daily draft is identical for the same date and different on other dates', () => {
-  const day = (date) => deal(CARS, dailySeed(date), { mode: 'daily', date });
+  const day = (date) => stockDeal(dailySeed(date), { mode: 'daily', date });
   assert.deepEqual(day('2026-11-28'), day('2026-11-28'));
-  // Card order in the source list doesn't matter: the board is sorted before dealing.
-  assert.deepEqual(deal(boardCars({ runs: RUNS.runs.slice().reverse() }), dailySeed('2026-11-28'), { mode: 'daily', date: '2026-11-28' }), day('2026-11-28'));
+  // Card order in the source list doesn't matter: the pool is sorted before dealing.
+  const reversed = boardCars({ runs: RUNS.runs.slice().reverse() });
+  assert.deepEqual(deal(poolFor(reversed).reverse(), dailySeed('2026-11-28'), { mode: 'daily', date: '2026-11-28', classWeights: classWeights(reversed) }), day('2026-11-28'));
   const week = ['2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28'].map((d) => JSON.stringify(day(d).hand.map((c) => c.key)));
   assert.ok(new Set(week).size >= 6, 'a week of dailies should not repeat hands');
 });
 
 // ---------- the deal ----------
 
-test('every deal has a real class cap, a sane budget and 3-5 cars from the board', () => {
+test('every From-stock deal has a real class cap, a sane budget and 3-5 stock cars', () => {
   const keys = new Set(CARS.map((c) => c.key));
   const caps = new Set();
   for (let seed = 0; seed < 400; seed++) {
-    const d = deal(CARS, seed);
+    const d = stockDeal(seed);
     caps.add(d.cap.cls);
     assert.ok(d.hand.length >= HAND_MIN && d.hand.length <= HAND_MAX);
     assert.equal(new Set(d.hand.map((c) => c.key)).size, d.hand.length, 'no duplicate cars');
@@ -76,7 +86,9 @@ test('every deal has a real class cap, a sane budget and 3-5 cars from the board
     assert.equal(classForPi(d.cap.pi), d.cap.cls);
     for (const c of d.hand) {
       assert.ok(keys.has(c.key));
-      assert.ok(c.basePi >= 100 && c.basePi <= d.cap.pi - 30, `${c.car} base ${c.basePi} cap ${d.cap.pi}`);
+      // The stock PI is the car's real stock PI, with room to build under the cap.
+      assert.ok(c.basePi >= d.cap.pi - STOCK_ROOM.max && c.basePi <= d.cap.pi - STOCK_ROOM.min, `${c.car} stock ${c.basePi} cap ${d.cap.pi}`);
+      assert.equal(c.basePi, POOL.find((p) => p.key === c.key).stockPi);
       assert.ok(c.hp >= 40 && c.kg >= 400 && ['RWD', 'AWD', 'FWD'].includes(c.drivetrain));
       assert.ok(c.board.timeMs > 0, 'carries your real board time');
     }
@@ -84,8 +96,9 @@ test('every deal has a real class cap, a sane budget and 3-5 cars from the board
   for (const cls of ['S1', 'S2', 'R']) assert.ok(caps.has(cls), `cap ${cls} shows up`);
 });
 
-test('deal refuses a board that is too small', () => {
-  assert.throws(() => deal(CARS.slice(0, 2), 1), /at least 3 cars/);
+test('a From-stock deal refuses a pool that is too small, and says what to do', () => {
+  assert.throws(() => deal(POOL.slice(0, 2), 1, { classWeights: WEIGHTS }), /Not enough stock cars/);
+  assert.throws(() => deal([], 1), /No cars with stock specs yet.*FH6 car list/);
 });
 
 test('car sheets: drivetrain from notes beats the lookup, guesses are labelled', () => {
@@ -210,7 +223,7 @@ test('the budget and the PI cap can never be exceeded', () => {
 test('fuzz: random builds are ok exactly when they fit both limits', () => {
   const rng = createRng(2024);
   for (let i = 0; i < 2000; i++) {
-    const d = deal(CARS, rng.int(0, 1e6));
+    const d = stockDeal(rng.int(0, 1e6));
     const car = rng.pick(d.hand);
     const cats = resolveOptions(car);
     const ch = Object.fromEntries(cats.map((c) => [c.id, rng.pick(c.options).id]));
@@ -222,7 +235,7 @@ test('fuzz: random builds are ok exactly when they fit both limits', () => {
 
 test('the full catalogue always overshoots the cap, so the cap is a real constraint', () => {
   for (let seed = 0; seed < 100; seed++) {
-    const d = deal(CARS, seed);
+    const d = stockDeal(seed);
     for (const car of d.hand) {
       const cats = resolveOptions(car);
       const maxPi = car.basePi + cats.reduce((s, c) => s + Math.max(...c.options.map((o) => o.pi)), 0);
