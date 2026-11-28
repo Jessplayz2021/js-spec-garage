@@ -384,7 +384,20 @@ function stockStatusLine(st) {
     icon('wrench'),
     h('span', {}, fh6?.available ? `FH6 list: ${num(fh6.count)} cars, fetched ${new Date(fh6.fetchedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : 'No FH6 list yet',
       ` · ${mine} stock spec${mine === 1 ? '' : 's'} of your own · `),
-    h('a', { class: 'link-btn', href: '#stock', text: 'Stock specs' }));
+    h('a', { class: 'link-btn', href: '#stock', text: 'Stock specs' }),
+    filtersOnLine());
+}
+
+/**
+ * The From-stock filters you have on, with a way to clear them. Shown in the lobby too: the filter
+ * panel lives on the deal screen, so without this a filter nothing fits would leave no way back.
+ */
+function filtersOnLine() {
+  const o = state.opts;
+  const on = [o.type, o.country, o.decade !== '' && o.decade != null ? `${o.decade}s` : '', o.board ? 'board cars to fill in' : ''].filter(Boolean);
+  if (!on.length) return null;
+  return h('span', { class: 'filters-on' }, ` · Filters on: ${on.join(', ')} · `,
+    h('button', { type: 'button', class: 'link-btn', onclick: () => { state.opts = { ...NO_OPTS }; saveOpts(); render(); toast('Filters cleared.'); }, text: 'Clear filters' }));
 }
 
 function renderLobby(root) {
@@ -556,11 +569,18 @@ function filtersPanel(d) {
   };
   const board = h('input', { type: 'checkbox', id: 'flt-board' });
   board.checked = !!state.opts.board;
-  const apply = () => {
-    state.opts = { board: board.checked, type: $('#flt-type').value, country: $('#flt-country').value, decade: $('#flt-decade').value };
+  const redealWith = async (opts) => {
+    const prev = state.opts;
+    state.opts = opts;
     saveOpts();
-    startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null });
+    // Nothing fits these filters: keep the deal on screen and the filters it was dealt with.
+    if (!(await startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null })) && state.deal === d) {
+      state.opts = prev;
+      saveOpts();
+      if (state.phase === 'deal' && route().view === 'play') renderDeal($('#view'));
+    }
   };
+  const apply = () => redealWith({ board: board.checked, type: $('#flt-type').value, country: $('#flt-country').value, decade: $('#flt-decade').value });
   return h('details', { class: 'panel filters', open: active ? true : null },
     h('summary', {}, h('strong', { text: 'Filters' }), active ? h('span', { class: 'tag hot', text: `${active} ON` }) : h('small', { text: 'car type, country, decade, board cars' })),
     h('div', { class: 'filter-row' },
@@ -570,7 +590,7 @@ function filtersPanel(d) {
       h('label', { class: 'check' }, board, h('span', { text: 'Also deal my board cars (I\'ll fill in their stock specs)' }))),
     h('div', { class: 'filter-actions' },
       h('button', { type: 'button', class: 'ghost-btn', onclick: apply }, icon('dice'), d.mode === 'daily' ? 'Re-deal today\'s with these' : 'Re-deal with these'),
-      active ? h('button', { type: 'button', class: 'link-btn', onclick: () => { state.opts = { ...NO_OPTS }; saveOpts(); startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null }); }, text: 'Clear filters' }) : null));
+      active ? h('button', { type: 'button', class: 'link-btn', onclick: () => redealWith({ ...NO_OPTS }), text: 'Clear filters' }) : null));
 }
 
 function dealStripChips(d) {
