@@ -219,6 +219,38 @@ test('the anchored time moves monotonically with the PI change: more PI is never
   assert.ok(Math.abs(curveSlope(MODEL.knots, 820, 860) - (smoothCurveAt(MODEL.knots, 860) - smoothCurveAt(MODEL.knots, 820)) / 40) < 1e-12);
 });
 
+test('odd boards: a typo\'d time never becomes a real time, and a steep curve can\'t predict zero or less', () => {
+  // A 5-second or a 27-hour run is not a real time: it isn't dealt as a build.
+  const typos = boardCars([...RUNS.runs, { car: 'Typo GT', pi: 820, timeMs: 5000 }, { car: 'Slow Typo', pi: 700, timeMs: 99_000_000 }, { car: 'Typo GT', pi: 820, timeMs: '131000' }]);
+  assert.equal(typos.length, CARS.length + 1);
+  assert.equal(typos.find((c) => c.car === 'Typo GT').best.timeMs, 131_000, 'its valid run, as a number');
+  assert.ok(!typos.some((c) => c.car === 'Slow Typo'));
+  // A small board with a steep curve and one very fast car: real time minus the curve's drop
+  // would go below zero. The prediction stays positive, never under half the real time, and
+  // more PI is still never slower.
+  const steep = [
+    { car: 'A', pi: 500, timeMs: 600_000 }, { car: 'B', pi: 600, timeMs: 400_000 }, { car: 'C', pi: 700, timeMs: 200_000 },
+    { car: 'D', pi: 800, timeMs: 60_000 }, { car: 'E', pi: 900, timeMs: 40_000 }, { car: 'F', pi: 640, timeMs: 45_000 },
+  ];
+  const model = fitModel(steep);
+  const fast = respecSheet(boardCars(steep).find((c) => c.car === 'F'));
+  const now = computeBuild(fast, fast.fitted);
+  let prev = Infinity;
+  for (let d = -130; d <= 120; d += 5) {
+    const p = predictRespec(model, { ...now, pi: now.pi + d }, now, fast.realMs);
+    assert.ok(Number.isFinite(p.ms) && Number.isFinite(p.bandMs));
+    assert.ok(p.baseMs >= fast.realMs / 2 - 1, `+${d} PI: ${p.baseMs}`);
+    assert.ok(p.baseMs <= prev, 'more PI is never slower');
+    prev = p.baseMs;
+  }
+  // On the real board the floor never bites (the biggest drop is far less than half).
+  for (const car of SHEETS) {
+    const cur = computeBuild(car, car.fitted);
+    const p = predictRespec(MODEL, { ...cur, pi: Math.min(999, cur.pi + 120) }, cur, car.realMs);
+    assert.ok(Math.abs(p.curveMs - p.slope * p.piChange * 1000) <= 10, car.car);
+  }
+});
+
 test('the M4 example: real 2:09.175 at S2 876, down to S1 800, predicts slower with its working shown', () => {
   const car = M4;
   // (A 700 would be 176 PI off: more than its assumed parts can strip, and past the 130-PI limit.)
