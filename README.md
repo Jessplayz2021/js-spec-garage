@@ -12,7 +12,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 
 - **Two modes.** *Re-spec* (the default) deals your real builds as they stand, each with a new class target. *From stock* deals stock cars from the official FH6 car list or your own stock specs.
 - **Daily and free drafts** in both modes. A seeded daily deal (same board, same day, same cards) or a random one.
-- **A real build screen.** Ten part categories with PI and credit costs, budget and PI meters, and a balance meter for the "JS Spec" handling zone. In a re-spec every option is priced from what's on the car now.
+- **A real build screen.** Nine part categories with PI and credit costs, budget and PI meters, and a balance meter for the "JS Spec" handling zone. In a re-spec every option is priced from what's on the car now.
 - **An honest prediction.** A re-spec starts from your real time; From stock uses a median isotonic curve fitted on your runs. Documented adjustments, a ± band you can trace, and where the time would land on your board.
 - **Stock specs** for each car (class, PI, drivetrain, optional power and weight), filled in from the FH6 list or by you, once per car.
 - **A starting tune** for the exact build, using JS SPEC // TUNE's maths (when Tune is installed next to it).
