@@ -274,6 +274,37 @@ test('Matsumi logging sends exactly the run, with Matsumi\'s header, once', asyn
   assert.equal(matsumi.received.length, 1);
 });
 
+test('two clicks at once still log the run to Matsumi only once', async () => {
+  const s2 = await new Store(path.join(dir, 'twice.json')).load();
+  await s2.updateSettings({ matsumiLogging: true });
+  await s2.addDraft({ ...structuredClone(played), id: 'twice', matsumi: null, result: { realMs: 140_000, date: TODAY } });
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl });
+  const p = await listen(srv);
+  const before = matsumi.received.length;
+  try {
+    const out = await Promise.all([1, 2, 3].map(() => raw(p, '/api/drafts/twice/matsumi', { method: 'POST', headers: H })));
+    assert.deepEqual(out.map((r) => r.status).sort(), [201, 409, 409]);
+    assert.equal(matsumi.received.length - before, 1, 'one run reached Matsumi');
+  } finally {
+    await close(srv);
+  }
+});
+
+test('two daily lock-ins sent at once: only one is saved', async () => {
+  const s2 = await new Store(path.join(dir, 'daily-race.json')).load();
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const d = (await raw(p, '/api/deal?mode=daily')).json.deal;
+    const bodies = d.hand.slice(0, 3).map((car) => ({ mode: 'daily', date: d.date, car: car.car, choices: cheapestBuild(car, car.target.min, car.target.pi).choices }));
+    const out = await Promise.all(bodies.map((body) => raw(p, '/api/drafts', { method: 'POST', headers: H, body })));
+    assert.deepEqual(out.map((r) => r.status).sort(), [201, 409, 409]);
+    assert.equal(s2.drafts.length, 1);
+  } finally {
+    await close(srv);
+  }
+});
+
 test('when Matsumi is down, logging says so plainly', async () => {
   const s2 = await new Store(path.join(dir, 'down.json')).load();
   await s2.updateSettings({ matsumiLogging: true });

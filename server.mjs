@@ -138,6 +138,9 @@ export function createServer({
 }) {
   let tuneCache = null;
   const getTune = async () => (tuneCache ??= await tune());
+  // Drafts whose run is on its way to Matsumi right now: a double click (or two tabs) must not
+  // send it twice while the first request is still out.
+  const loggingNow = new Set();
   let fh6Cache = null;
   const getFh6 = async () => (fh6Cache ??= await loadFh6(fh6File));
   const fh6Meta = async () => {
@@ -374,7 +377,11 @@ export function createServer({
           result: null,
           matsumi: null,
         };
-        return send(res, 201, { draft: await store.addDraft(draft) });
+        // Checked again inside the write queue: two lock-ins sent at once can't both be today's daily.
+        const saved = await store.addDraft(draft, (data) => {
+          if (mode === 'daily' && data.drafts.some((x) => x.mode === 'daily' && x.date === date && x.game === game)) throw fail('You\'ve already played that daily draft.', 409);
+        });
+        return send(res, 201, { draft: saved });
       }
     }
 
@@ -435,14 +442,19 @@ export function createServer({
         if (!d) return send(res, 404, { error: 'That draft no longer exists.' });
         if (!store.settings.matsumiLogging) throw fail('Matsumi logging is switched off. Turn it on in Settings first.', 409);
         if (!d.result) throw fail('Log your real time first.', 409);
-        if (d.matsumi) throw fail('This run is already on your Matsumi board.', 409);
-        const { run, sent } = await logRun(d, { url: matsumiUrl });
-        const updated = await store.updateDraft(id, (x) => {
-          x.matsumi = { at: new Date().toISOString(), runId: run?.id ?? null };
-          return structuredClone(x);
-        });
-        await board.get({ fresh: true }).catch(() => {});
-        return send(res, 201, { draft: updated, sent });
+        if (d.matsumi || loggingNow.has(id)) throw fail('This run is already on your Matsumi board.', 409);
+        loggingNow.add(id);
+        try {
+          const { run, sent } = await logRun(d, { url: matsumiUrl });
+          const updated = await store.updateDraft(id, (x) => {
+            x.matsumi = { at: new Date().toISOString(), runId: run?.id ?? null };
+            return structuredClone(x);
+          });
+          await board.get({ fresh: true }).catch(() => {});
+          return send(res, 201, { draft: updated, sent });
+        } finally {
+          loggingNow.delete(id);
+        }
       }
     }
 
