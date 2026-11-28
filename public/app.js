@@ -1,17 +1,25 @@
 // JS SPEC // GARAGE DRAFT - browser app. No framework, no build step.
 // Everything is built with createElement/textContent. There is no innerHTML anywhere, so
 // nothing from your board (car names) or typed in can ever be read as markup.
-import { resolveOptions, computeBuild, checkChoice, stockChoices, limitsOf, aspirationLabel, JS_SPEC } from '/lib/garage.mjs';
+import { resolveOptions, computeBuild, checkChoice, stockChoices, startChoices, limitsFor, lockProblem, partCost, aspirationLabel, JS_SPEC } from '/lib/garage.mjs';
 import { formatTime, parseTime } from '/lib/time.mjs';
-import { ACHIEVEMENTS, shareCard, formatDelta } from '/lib/achievements.mjs';
+import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achievements.mjs';
+import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
+import { classForPi, CLASSES } from '/lib/classes.mjs';
 
 // ---------- state ----------
 
 const PLAY_KEY = 'js-spec-garage:play';
+const GAME_KEY = 'js-spec-garage:game';
+const OPTS_KEY = 'js-spec-garage:stock-opts';
+const NO_OPTS = { board: false, type: '', country: '', decade: '' };
 const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const state = {
   status: null,
+  game: 'respec', // respec | stock - the mode picker
+  opts: { ...NO_OPTS }, // From-stock extras: board cars to fill in, and the filters
+  facets: null, // FH6 filter choices, fetched when needed
   phase: 'lobby', // lobby | deal | build
   deal: null,
   played: null, // id of today's daily, when the deal is a played daily
@@ -32,6 +40,7 @@ const VIEWS = {
   history: { title: 'HISTORY', render: renderHistory },
   trophies: { title: 'TROPHIES', render: renderTrophies },
   model: { title: 'ABOUT THE MODEL', render: renderModel },
+  stock: { title: 'STOCK SPECS', render: renderStock },
   settings: { title: 'SETTINGS', render: renderSettings },
 };
 
@@ -45,6 +54,12 @@ const num = (n) => Math.round(n).toLocaleString('en-GB');
 const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
 const signedPi = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '±0');
 const reduced = () => REDUCED.matches;
+/** 2:15.4 - a time to the tenth, for the headline "real → predicted" line. */
+const tenth = (ms) => {
+  const t = Math.round(ms / 100);
+  return `${Math.floor(t / 600)}:${String(((t % 600) / 10).toFixed(1)).padStart(4, '0')}`;
+};
+const gameTag = (game) => h('span', { class: `tag game-${game ?? 'classic'}`, text: game === 'respec' ? 'RE-SPEC' : game === 'stock' ? 'STOCK' : 'CLASSIC' });
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -80,11 +95,16 @@ function icon(id) {
 const classChip = (cls, pi) => h('span', { class: `class-chip c-${cls}` }, pi ? `${cls} ${pi}` : cls);
 
 function dtTag(car) {
-  const guessed = car.drivetrainSource && car.drivetrainSource !== 'recorded';
-  return h('span', {
-    class: `tag${guessed ? ' guess' : ''}`,
-    title: car.drivetrainSource === 'notes' ? 'Drivetrain read from your run notes' : guessed ? 'Your board has no drivetrain for this car, so this is a guess from the name' : 'Drivetrain recorded on your board',
-  }, guessed ? `${car.drivetrain}?` : car.drivetrain);
+  const src = car.drivetrainSource;
+  const guessed = src === 'guess';
+  const title = {
+    recorded: 'Drivetrain recorded on your board',
+    notes: 'Drivetrain read from your run notes',
+    name: 'The official name says so',
+    player: 'From your stock specs',
+    guess: 'A guess from the name and car type. Fix it in Stock specs if it\'s wrong',
+  }[src] ?? 'Drivetrain';
+  return h('span', { class: `tag${guessed ? ' guess' : ''}`, title }, guessed ? `${car.drivetrain}?` : car.drivetrain);
 }
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -93,7 +113,7 @@ async function api(path, { method = 'GET', body } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { code: data.code, status: res.status });
   return data;
 }
 
@@ -147,25 +167,28 @@ function confetti() {
   }
 }
 
-// Browser storage is a convenience only: it keeps an unfinished deal across a reload.
+// Browser storage is a convenience only: it keeps an unfinished deal, the last mode and the
+// From-stock filters across a reload. The mode is also remembered on the server.
+const store = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
+  set(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private window or storage blocked: fine */ } },
+};
 function savePlay() {
-  try {
-    localStorage.setItem(PLAY_KEY, JSON.stringify({ phase: state.phase, deal: state.deal, selected: state.selected, choices: state.choices, played: state.played }));
-  } catch { /* private window or storage blocked: fine */ }
+  store.set(PLAY_KEY, { phase: state.phase, deal: state.deal, selected: state.selected, choices: state.choices, played: state.played });
 }
 function loadPlay() {
-  try {
-    const p = JSON.parse(localStorage.getItem(PLAY_KEY) ?? 'null');
-    if (!p || !p.deal || !Array.isArray(p.deal.hand)) return;
-    if (p.deal.mode === 'daily' && p.deal.date !== state.status?.today) return; // yesterday's daily has gone
-    state.deal = p.deal;
-    state.phase = ['deal', 'build'].includes(p.phase) ? p.phase : 'lobby';
-    state.selected = Number.isInteger(p.selected) && p.selected < p.deal.hand.length ? p.selected : -1;
-    state.choices = { ...stockChoices(), ...(p.choices ?? {}) };
-    state.played = p.played ?? null;
-    if (state.phase === 'build' && state.selected < 0) state.phase = 'deal';
-  } catch { /* ignore a bad save */ }
+  const p = store.get(PLAY_KEY);
+  if (!p || !p.deal || !Array.isArray(p.deal.hand) || !p.deal.game) return; // a deal from before the modes is dropped
+  if (p.deal.mode === 'daily' && p.deal.date !== state.status?.today) return; // yesterday's daily has gone
+  state.deal = p.deal;
+  state.phase = ['deal', 'build'].includes(p.phase) ? p.phase : 'lobby';
+  state.selected = Number.isInteger(p.selected) && p.selected < p.deal.hand.length ? p.selected : -1;
+  const car = p.deal.hand[state.selected];
+  state.choices = car ? { ...startChoices(car), ...(p.choices ?? {}) } : {};
+  state.played = p.played ?? null;
+  if (state.phase === 'build' && (state.selected < 0 || car?.needsSpecs)) state.phase = 'deal';
 }
+const saveOpts = () => store.set(OPTS_KEY, state.opts);
 
 // ---------- data ----------
 
@@ -196,6 +219,7 @@ function updateChrome() {
   $('#nav-count').textContent = sum ? String(sum.drafts).padStart(2, '0') : '';
   $('#nav-trophies').textContent = `${Object.keys(state.unlocked ?? {}).length}/${ACHIEVEMENTS.length}`;
   $('#nav-streak').textContent = sum?.streak ? `🔥${sum.streak}` : '';
+  $('#nav-specs').textContent = state.status?.stock?.fh6?.available ? 'FH6' : state.status?.stock?.specs ? String(state.status.stock.specs) : '';
   const top = $('#top-summary');
   top.replaceChildren();
   if (sum && sum.drafts) {
@@ -262,30 +286,105 @@ async function renderPlay(root) {
   return renderLobby(root);
 }
 
-async function startDeal(mode) {
-  if (state.busy) return;
+/** The query for a deal in the current mode (and, From stock, the current filters). */
+function dealQuery(mode, seed = null) {
+  const q = new URLSearchParams({ mode, game: state.game });
+  if (seed !== null) q.set('seed', String(seed));
+  if (state.game === 'stock') {
+    if (state.opts.board) q.set('board', '1');
+    for (const k of ['type', 'country', 'decade']) if (state.opts[k] !== '' && state.opts[k] != null) q.set(k, String(state.opts[k]));
+  }
+  return q;
+}
+
+/** Deal a round. Returns true when a deal is on the table. selectKey re-picks a car after a re-deal. */
+async function startDeal(mode, { seed = null, selectKey = null } = {}) {
+  if (state.busy) return false;
   const st = state.status;
-  if (!st?.board.available) return toast('No Matsumi board to draft from. Start Matsumi or check Settings.', true);
+  if (!st?.board.available) { toast('No Matsumi board to draft from. Start Matsumi or check Settings.', true); return false; }
   state.busy = true;
   try {
-    const data = await api(`/api/deal?mode=${mode}`);
+    const data = await api(`/api/deal?${dealQuery(mode, seed)}`);
     if (mode === 'daily' && data.played) {
       go(`d/${data.played}/${draftById(data.played)?.result ? 'run' : 'predict'}`);
-      toast('You\'ve already drafted today\'s daily. Here it is.');
-      return;
+      toast(`You've already drafted today's ${GAME_LABEL[state.game]} daily. Here it is.`);
+      return false;
     }
     state.deal = data.deal;
     state.played = data.played;
-    state.selected = -1;
-    state.choices = stockChoices();
+    state.selected = selectKey ? data.deal.hand.findIndex((c) => c.key === selectKey) : -1;
+    state.choices = {};
     state.phase = 'deal';
     savePlay();
     go('play');
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    if (err.code === 'no-stock-cars' && state.phase === 'lobby') render();
+    return false;
+  } finally {
+    state.busy = false;
+  }
+}
+
+async function setGame(game) {
+  if (state.game === game) return;
+  state.game = game;
+  store.set(GAME_KEY, game);
+  render();
+  try { await api('/api/settings', { method: 'PUT', body: { game } }); } catch { /* remembered in the browser anyway */ }
+}
+
+async function importFh6(btn, file = null) {
+  if (state.busy) return;
+  state.busy = true;
+  if (btn) btn.disabled = true;
+  toast(file ? `Reading ${file.name}…` : 'Fetching the FH6 car list from forza.net…');
+  try {
+    let body = {};
+    if (file) {
+      if (file.size > 8 * 1024 * 1024) throw new Error('That file is too big to be the car list (8 MB max).');
+      body = { html: await file.text(), name: file.name };
+    }
+    const out = await api('/api/fh6/import', { method: 'POST', body });
+    state.facets = null;
+    await refreshStatus();
+    toast(`Saved ${out.count} cars from the FH6 list${out.counts.skipped ? ` (${out.counts.skipped} rows skipped)` : ''}.`);
+    render();
   } catch (err) {
     toast(err.message, true);
   } finally {
     state.busy = false;
+    if (btn) btn.disabled = false;
   }
+}
+
+function modePicker() {
+  const modes = [
+    ['respec', 'Re-spec', 'R', 'Your real builds, new class targets. Strip or add parts from the build as it stands; the call starts from your real time.'],
+    ['stock', 'From stock', 'S', 'Stock cars from the FH6 list or your own stock specs. Upgrade towards a class cap; the call comes from the PI curve.'],
+  ];
+  return h('fieldset', { class: 'mode-picker' },
+    h('legend', { text: 'GAME MODE' }),
+    h('div', { class: 'mode-opts' }, modes.map(([id, title, key, line]) => {
+      const input = h('input', { type: 'radio', name: 'game', value: id, 'aria-describedby': `mode-${id}-line` });
+      input.checked = state.game === id;
+      input.addEventListener('change', () => setGame(id));
+      return h('label', { class: `mode-opt ${id}` }, input,
+        h('span', { class: 'mode-opt-face' },
+          h('span', { class: 'mode-opt-top' }, h('i', { class: 'radio-dot', 'aria-hidden': 'true' }), h('strong', { text: title }), id === 'respec' ? h('span', { class: 'tag', text: 'DEFAULT' }) : null, h('kbd', { text: key })),
+          h('span', { class: 'mode-opt-line', id: `mode-${id}-line`, text: line })));
+    })));
+}
+
+function stockStatusLine(st) {
+  const fh6 = st?.stock?.fh6;
+  const mine = st?.stock?.specs ?? 0;
+  return h('div', { class: 'stock-line' },
+    icon('wrench'),
+    h('span', {}, fh6?.available ? `FH6 list: ${num(fh6.count)} cars, fetched ${new Date(fh6.fetchedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : 'No FH6 list yet',
+      ` · ${mine} stock spec${mine === 1 ? '' : 's'} of your own · `),
+    h('a', { class: 'link-btn', href: '#stock', text: 'Stock specs' }));
 }
 
 function renderLobby(root) {
@@ -293,38 +392,64 @@ function renderLobby(root) {
   const sum = state.summary ?? { drafts: 0, finished: 0, streak: 0, bestBeat: null, bestStreak: 0 };
   const today = st?.today ?? '';
   const prettyDate = today ? new Date(`${today}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : '';
-  const dailyDraft = st?.dailyPlayed ? draftById(st.dailyPlayed) : null;
+  const respec = state.game === 'respec';
+  const dailyId = st?.dailyPlayed?.[state.game] ?? null;
+  const dailyDraft = dailyId ? draftById(dailyId) : null;
   const pending = state.drafts.filter((d) => !d.result);
   const done = state.drafts.filter((d) => d.result);
   const beatRate = done.length ? `${Math.round((done.filter((d) => d.result.beat).length / done.length) * 100)}%` : '—';
+  const stockEmpty = !respec && st && !st.stock?.fh6?.available && !st.stock?.specs;
+  const canDeal = !!st?.board.available && !(stockEmpty && !state.opts.board);
 
   const kids = [
     h('div', { class: 'page-head' },
       h('div', {},
         h('div', { class: 'eyebrow', text: `GARAGE DRAFT / ${state.drafts.length ? `DRAFT #${state.drafts.length + 1}` : 'FIRST DRAFT'}` }),
-        h('h1', {}, 'Draft it. Build it. ', h('span', { text: 'Beat the prediction.' })),
-        h('p', { text: 'You get a budget, a PI cap and a hand of cars off your own Matsumi board. Spend wisely, lock in, and the model calls your Matsumi Climb time. Then go and set it for real.' }))),
+        h('h1', {}, respec ? 'Re-spec it. ' : 'Draft it. Build it. ', h('span', { text: 'Beat the prediction.' })),
+        h('p', { text: respec
+          ? 'Every car on your Matsumi board is already a JS Spec build. Take one to a new class: strip it down or push it up, lock in, and the model calls the time from your real run. Then go and set it for real.'
+          : 'A budget, a class cap and a hand of stock cars. Upgrade them towards the cap, lock in, and the model calls your Matsumi Climb time. Then go and set it for real.' }))),
   ];
 
   if (!st) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', { text: 'The Garage server isn\'t answering. Is START-GARAGE.bat still open?' })));
   else if (!st.board.available) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', {}, h('strong', { text: 'No Matsumi board to draft from. ' }), st.board.reason, ' Start JS SPEC // MATSUMI (START-MATSUMI.bat) and reload.')));
   else if (st.board.source === 'file') kids.push(h('div', { class: 'notice' }, icon('flag'), h('div', { text: `Matsumi isn't running, so your board was read straight from its runs file (read-only). Drafting works; logging runs to Matsumi needs it running.` })));
 
+  kids.push(modePicker());
+
+  if (stockEmpty) {
+    const getBtn = h('button', { type: 'button', class: 'action-btn', onclick: () => importFh6(getBtn) }, icon('upload'), 'Get the FH6 car list');
+    kids.push(h('section', { class: 'panel panel-pad stock-empty', 'aria-labelledby': 'stock-empty-title' },
+      h('span', { class: 'panel-kicker', text: 'FROM STOCK NEEDS STOCK SPECS' }),
+      h('h2', { id: 'stock-empty-title', text: 'No stock cars to deal yet' }),
+      h('p', { text: 'Every car on your board is already modified, so its board PI isn\'t its stock PI. From stock needs each car\'s real stock class and PI. Pick a way in:' }),
+      h('div', { class: 'result-actions' },
+        getBtn,
+        h('a', { class: 'ghost-btn', href: '#stock' }, icon('wrench'), 'Enter stock specs'),
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.opts = { ...state.opts, board: true }; saveOpts(); startDeal('free'); } }, icon('cards'), 'Deal my board cars, I\'ll fill them in')),
+      h('small', { class: 'muted', text: 'The FH6 list (about 670 cars, © Microsoft) is downloaded from forza.net onto this PC only, when you click. It\'s never part of the app\'s code.' })));
+  } else if (!respec) {
+    kids.push(stockStatusLine(st));
+  }
+
+  const dailyLine = respec
+    ? 'One re-spec a day, seeded from the date. Same board, same day, same builds and targets: settle it with your mates.'
+    : 'One From-stock deal a day, seeded from the date. Same board and car list, same cards.';
   kids.push(h('div', { class: 'lobby-grid' },
-    h('button', { type: 'button', class: 'mode-card daily', onclick: () => startDeal('daily'), disabled: !st?.board.available },
+    h('button', { type: 'button', class: 'mode-card daily', onclick: () => startDeal('daily'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('calendar')),
-      h('div', { class: 'mode-kicker' }, icon('calendar'), 'DAILY DRAFT'),
+      h('div', { class: 'mode-kicker' }, icon('calendar'), `DAILY ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
       h('div', { class: 'mode-title', text: prettyDate || 'Today' }),
-      h('div', { class: 'mode-sub', text: 'One deal per day, seeded from the date. Same board, same day, same cards: settle it with your mates.' }),
+      h('div', { class: 'mode-sub', text: dailyLine }),
       h('div', { class: 'mode-foot' },
         dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
         h('kbd', { text: 'D' }),
         h('span', { class: 'mode-go' }, dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
-    h('button', { type: 'button', class: 'mode-card free', onclick: () => startDeal('free'), disabled: !st?.board.available },
+    h('button', { type: 'button', class: 'mode-card free', onclick: () => startDeal('free'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('dice')),
-      h('div', { class: 'mode-kicker' }, icon('dice'), 'FREE DRAFT'),
+      h('div', { class: 'mode-kicker' }, icon('dice'), `FREE ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
       h('div', { class: 'mode-title', text: 'Random deal' }),
-      h('div', { class: 'mode-sub', text: 'A fresh random seed every time. Practise the meta, chase streaks, find the cheap PI.' }),
+      h('div', { class: 'mode-sub', text: respec ? 'A fresh random seed every time. New builds, new targets, as often as you like.' : 'A fresh random seed every time. Filter by car type, country or decade on the deal screen.' }),
       h('div', { class: 'mode-foot' }, h('kbd', { text: 'F' }), h('span', { class: 'mode-go' }, 'Shuffle up', icon('arrow')))),
   ));
 
@@ -335,16 +460,21 @@ function renderLobby(root) {
     h('div', { class: 'stat' }, h('span', { text: 'BEST BEAT' }), h('strong', { class: sum.bestBeat ? 'accent' : '', text: sum.bestBeat ?? '—' }))));
 
   if (!state.drafts.length) {
-    kids.push(h('section', { class: 'how-strip', 'aria-label': 'How it plays' }, [
-      ['01', 'DEAL', 'A class cap, a budget and 3-5 cars off your own board.'],
+    kids.push(h('section', { class: 'how-strip', 'aria-label': 'How it plays' }, (respec ? [
+      ['01', 'DEAL', 'Real builds off your board, each with a new class target and a budget.'],
+      ['02', 'RE-SPEC', 'Strip parts to go down, add parts to go up. Land inside the target class.'],
+      ['03', 'PREDICT', 'The call starts from your real time and moves with the PI change.'],
+      ['04', 'RUN IT', 'Set it for real, log the time, beat the call, collect trophies.'],
+    ] : [
+      ['01', 'DEAL', 'A class cap, a budget and 3-5 stock cars under it.'],
       ['02', 'BUILD', 'Buy parts. Stay under the cap and the budget. Chase the JS zone.'],
       ['03', 'PREDICT', 'The model calls your Matsumi time and where it lands on the board.'],
       ['04', 'RUN IT', 'Set it for real, log the time, beat the call, collect trophies.'],
-    ].map(([n, t, d]) => h('div', { class: 'how' }, h('b', { text: n }), h('strong', { text: t }), h('span', { text: d })))));
+    ]).map(([n, t, d]) => h('div', { class: 'how' }, h('b', { text: n }), h('strong', { text: t }), h('span', { text: d })))));
   }
 
   if (state.deal && state.phase === 'lobby') {
-    kids.push(h('div', { class: 'notice' }, icon('cards'), h('div', {}, 'You have an unfinished deal. ', h('button', { type: 'button', class: 'link-btn', onclick: () => { state.phase = state.selected >= 0 ? 'build' : 'deal'; go('play'); }, text: 'Pick it back up' }))));
+    kids.push(h('div', { class: 'notice' }, icon('cards'), h('div', {}, `You have an unfinished ${GAME_LABEL[state.deal.game]} deal. `, h('button', { type: 'button', class: 'link-btn', onclick: () => { state.game = state.deal.game; state.phase = state.selected >= 0 ? 'build' : 'deal'; go('play'); }, text: 'Pick it back up' }))));
   }
 
   if (pending.length) {
@@ -352,55 +482,143 @@ function renderLobby(root) {
       h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'WAITING FOR A REAL RUN' }), h('h2', { text: 'Go set these for real' }))),
       h('div', { class: 'pending-list' }, pending.map((d) => h('div', { class: 'pending' },
         classChip(d.build.piClass, d.build.pi),
-        h('div', { class: 'grow' }, h('strong', { text: d.car.car }), h('small', { text: `${d.mode === 'daily' ? `Daily ${d.date}` : 'Free draft'} · predicted ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` })),
+        h('div', { class: 'grow' }, h('strong', { text: d.car.car }), h('small', { text: `${GAME_LABEL[d.game] ?? 'Classic'} · ${d.mode === 'daily' ? `daily ${d.date}` : 'free draft'} · predicted ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` })),
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Tune'),
         h('button', { type: 'button', class: 'action-btn', onclick: () => go(`d/${d.id}/run`) }, icon('flag'), 'Log time'))))));
   }
   root.replaceChildren(...kids);
 }
 
+// ---------- the deal ----------
+
+function respecCardEl(c, i) {
+  const down = c.target.dir === 'down';
+  const need = down ? c.currentPi - c.target.pi : c.target.min - c.currentPi;
+  return h('button', {
+    type: 'button', class: `car-card respec ${c.target.dir}`, 'aria-pressed': String(state.selected === i), 'data-i': i,
+    'aria-label': `${i + 1}: ${c.brief}. Real time ${formatTime(c.realMs)}. Budget ${num(c.budget)} credits.`,
+    onclick: () => selectCard(i),
+    ondblclick: () => { selectCard(i); draftSelected(); },
+  },
+  h('span', { class: 'card-pick', text: 'PICKED' }),
+  h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }), classChip(c.currentClass, c.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' }), classChip(c.target.cls, c.target.pi), h('span', { class: `tag ${down ? 'cool' : 'hot'}`, text: down ? 'STRIP' : 'ADD' })),
+  h('div', { class: 'card-name', text: c.car }),
+  c.status ? h('div', { class: 'card-status', title: 'Status label from your board', text: `“${c.status}”` }) : null,
+  h('div', { class: 'card-layout', text: layoutLine(c) }),
+  h('div', { class: 'card-stats' },
+    h('div', {}, h('span', { text: 'REAL' }), h('b', { text: formatTime(c.realMs) })),
+    h('div', {}, h('span', { text: down ? 'STRIP' : 'ADD' }), h('b', { text: `${need}+ PI` })),
+    h('div', {}, h('span', { text: 'BUDGET' }), h('b', { text: num(c.budget) }))),
+  h('div', { class: 'card-board' }, dtTag(c), h('span', { text: down ? `Down to ${c.target.label}` : `Up to ${c.target.label}` }), c.runCount > 1 ? h('span', { class: 'muted', text: `· ${c.runCount} runs` }) : null));
+}
+
+function stockCardEl(c, i, d) {
+  const pw = c.hp ? Math.round(c.hp / (c.kg / 1000)) : null;
+  const over = !c.needsSpecs && c.basePi >= d.cap.pi;
+  const facts = [c.type, c.country, c.year].filter(Boolean).join(' · ');
+  const source = c.needsSpecs ? null : h('span', { class: 'tag', title: c.source === 'fh6' ? 'Stock PI from the official FH6 car list' : 'From your stock specs', text: c.source === 'fh6' ? 'FH6 LIST' : 'YOUR SPECS' });
+  return h('button', {
+    type: 'button', class: `car-card stock${c.needsSpecs ? ' needs' : ''}${over ? ' over' : ''}`, 'aria-pressed': String(state.selected === i), 'data-i': i,
+    'aria-label': c.needsSpecs ? `${i + 1}: ${c.car}, stock specs needed` : `${i + 1}: ${c.car}, stock ${c.baseClass} ${c.basePi}, ${c.drivetrain}`,
+    onclick: () => selectCard(i),
+    ondblclick: () => { selectCard(i); draftSelected(); },
+  },
+  h('span', { class: 'card-pick', text: 'PICKED' }),
+  h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }),
+    c.needsSpecs ? h('span', { class: 'tag bad', text: 'NEEDS STOCK SPECS' }) : classChip(c.baseClass, c.basePi), dtTag(c), source),
+  h('div', { class: 'card-name', text: c.car }),
+  h('div', { class: 'card-layout', text: facts || layoutLine(c) }),
+  h('div', { class: 'card-stats' },
+    h('div', {}, h('span', { text: 'POWER' }), h('b', { title: c.powerGiven ? 'From your stock specs' : 'Estimated for its PI', text: c.hp ? `${c.powerGiven ? '' : '~'}${num(c.hp)}` : '?' })),
+    h('div', {}, h('span', { text: 'KG' }), h('b', { title: c.weightGiven ? 'From your stock specs' : 'Estimated', text: c.kg ? `${c.weightGiven ? '' : '~'}${num(c.kg)}` : '?' })),
+    h('div', {}, h('span', { text: 'HP/T' }), h('b', { text: pw ? String(pw) : '?' }))),
+  over ? h('div', { class: 'card-warn', text: `Already ${c.basePi} stock: at or over the cap` }) : null,
+  h('div', { class: 'card-board' }, c.board
+    ? ['Your board:', h('b', { text: formatTime(c.board.timeMs) }), classChip(c.board.class, c.board.pi), h('span', { class: 'muted', text: '(modified)' })]
+    : h('span', { class: 'muted', text: 'No Matsumi time yet' })));
+}
+
+async function loadFacets() {
+  if (state.facets) return state.facets;
+  try { state.facets = (await api('/api/fh6')).facets; } catch { state.facets = { types: [], countries: [], decades: [] }; }
+  return state.facets;
+}
+
+function filtersPanel(d) {
+  const facets = state.facets ?? { types: [], countries: [], decades: [] };
+  const active = ['type', 'country', 'decade'].filter((k) => state.opts[k] !== '' && state.opts[k] != null).length + (state.opts.board ? 1 : 0);
+  const select = (key, label, items, fmt = (v) => String(v)) => {
+    const el = h('select', { id: `flt-${key}`, disabled: !items.length && key !== 'decade' ? true : null },
+      h('option', { value: '', text: items.length ? `Any ${label.toLowerCase()}` : 'Get the FH6 list first' }),
+      items.map((it) => h('option', { value: String(it.value), text: `${fmt(it.value)} (${it.n})` })));
+    el.value = String(state.opts[key] ?? '');
+    return h('label', { class: 'field' }, h('span', { text: label }), el);
+  };
+  const board = h('input', { type: 'checkbox', id: 'flt-board' });
+  board.checked = !!state.opts.board;
+  const apply = () => {
+    state.opts = { board: board.checked, type: $('#flt-type').value, country: $('#flt-country').value, decade: $('#flt-decade').value };
+    saveOpts();
+    startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null });
+  };
+  return h('details', { class: 'panel filters', open: active ? true : null },
+    h('summary', {}, h('strong', { text: 'Filters' }), active ? h('span', { class: 'tag hot', text: `${active} ON` }) : h('small', { text: 'car type, country, decade, board cars' })),
+    h('div', { class: 'filter-row' },
+      select('type', 'Car type', facets.types),
+      select('country', 'Country', facets.countries),
+      select('decade', 'Decade', facets.decades.length ? facets.decades : [], (v) => `${v}s`),
+      h('label', { class: 'check' }, board, h('span', { text: 'Also deal my board cars (I\'ll fill in their stock specs)' }))),
+    h('div', { class: 'filter-actions' },
+      h('button', { type: 'button', class: 'ghost-btn', onclick: apply }, icon('dice'), d.mode === 'daily' ? 'Re-deal today\'s with these' : 'Re-deal with these'),
+      active ? h('button', { type: 'button', class: 'link-btn', onclick: () => { state.opts = { ...NO_OPTS }; saveOpts(); startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null }); }, text: 'Clear filters' }) : null));
+}
+
+function dealStripChips(d) {
+  if (d.game !== 'respec') {
+    return [
+      h('div', { class: 'deal-chip cap' }, h('span', { text: 'PI CAP' }), h('strong', {}, d.cap.label)),
+      h('div', { class: 'deal-chip' }, h('span', { text: 'BUDGET' }), h('strong', {}, num(d.budget), h('em', { text: 'CR' }))),
+      h('div', { class: 'deal-chip' }, h('span', { text: 'HAND' }), h('strong', {}, String(d.hand.length), h('em', { text: 'cars' }))),
+    ];
+  }
+  const sel = d.hand[state.selected];
+  return [
+    h('div', { class: 'deal-chip cap' }, h('span', { text: 'THE JOB' }), h('strong', {}, sel ? `${sel.target.dir === 'down' ? '↓' : '↑'} ${sel.target.label}` : h('em', { class: 'pick-first', text: 'pick a build' }))),
+    h('div', { class: 'deal-chip' }, h('span', { text: 'BUDGET' }), h('strong', {}, sel ? num(sel.budget) : '—', h('em', { text: sel ? 'CR' : 'per build' }))),
+    h('div', { class: 'deal-chip' }, h('span', { text: 'HAND' }), h('strong', {}, String(d.hand.length), h('em', { text: 'builds' }))),
+  ];
+}
+
 function renderDeal(root) {
   const d = state.deal;
-  const cards = d.hand.map((c, i) => {
-    const pw = Math.round(c.hp / (c.kg / 1000));
-    return h('button', {
-      type: 'button', class: 'car-card', 'aria-pressed': String(state.selected === i), 'data-i': i,
-      'aria-label': `${i + 1}: ${c.car}, ${c.baseClass} ${c.basePi}, ${c.drivetrain}, ${c.hp} horsepower, ${c.kg} kilograms`,
-      onclick: () => selectCard(i),
-      ondblclick: () => { selectCard(i); draftSelected(); },
-    },
-    h('span', { class: 'card-pick', text: 'PICKED' }),
-    h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }), classChip(c.baseClass, c.basePi), dtTag(c), h('span', { class: 'tag', text: aspirationLabel(c.aspiration) === 'Naturally aspirated' ? 'NA' : aspirationLabel(c.aspiration).toUpperCase() })),
-    h('div', { class: 'card-name', text: c.car }),
-    h('div', { class: 'card-layout', text: layoutLine(c) }),
-    h('div', { class: 'card-stats' },
-      h('div', {}, h('span', { text: 'POWER' }), h('b', { text: `${num(c.hp)}` })),
-      h('div', {}, h('span', { text: 'KG' }), h('b', { text: num(c.kg) })),
-      h('div', {}, h('span', { text: 'HP/T' }), h('b', { text: String(pw) }))),
-    h('div', { class: 'card-board' }, 'Your board:', h('b', { text: formatTime(c.board.timeMs) }), classChip(c.board.class, c.board.pi), c.runCount > 1 ? h('span', { text: `${c.runCount} runs` }) : null));
-  });
+  const respec = d.game === 'respec';
+  if (!respec && !state.facets) loadFacets().then(() => { if (state.phase === 'deal' && route().view === 'play') renderDeal(root); });
+  const cards = d.hand.map((c, i) => (respec ? respecCardEl(c, i) : stockCardEl(c, i, d)));
   cards.forEach((c, i) => c.style.setProperty('--i', i));
   const sel = d.hand[state.selected];
-  root.replaceChildren(
+  root.replaceChildren(...[
     stepper('deal'),
     h('div', { class: 'page-head' },
       h('div', {},
-        h('div', { class: 'eyebrow', text: d.mode === 'daily' ? `DAILY DRAFT / ${d.date}` : `FREE DRAFT / SEED ${d.seed}` }),
-        h('h1', {}, 'Pick your ', h('span', { text: 'car.' })),
-        h('p', { text: 'Every car comes from your Matsumi board, detuned under the cap. Lower base PI means more room to build, but also more to buy.' })),
+        h('div', { class: 'eyebrow', text: `${respec ? 'RE-SPEC' : 'FROM STOCK'} / ${d.mode === 'daily' ? `DAILY ${d.date}` : `FREE / SEED ${d.seed}`}` }),
+        h('h1', {}, 'Pick a ', h('span', { text: respec ? 'build.' : 'car.' })),
+        h('p', { text: respec
+          ? 'Real builds off your Matsumi board, as they stand. Each one has a new class target: strip parts to take it down, add parts to push it up. The call starts from your real time.'
+          : 'Stock cars that fit under the cap, with room to build. Stock PI comes from the FH6 list or your own stock specs. A drivetrain with ? is a guess: fix it with "Stock specs".' })),
       h('div', { class: 'head-actions' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.phase = 'lobby'; savePlay(); go('play'); } }, icon('back'), 'Lobby'),
         d.mode === 'free' ? h('button', { type: 'button', class: 'ghost-btn', onclick: () => startDeal('free') }, icon('dice'), 'Re-deal') : null)),
-    h('div', { class: 'deal-strip' },
-      h('div', { class: 'deal-chip cap' }, h('span', { text: 'PI CAP' }), h('strong', {}, d.cap.label)),
-      h('div', { class: 'deal-chip' }, h('span', { text: 'BUDGET' }), h('strong', {}, num(d.budget), h('em', { text: 'CR' }))),
-      h('div', { class: 'deal-chip' }, h('span', { text: 'HAND' }), h('strong', {}, String(d.hand.length), h('em', { text: 'cars' })))),
+    h('div', { class: 'deal-strip', id: 'deal-strip' }, dealStripChips(d)),
+    respec ? null : filtersPanel(d),
     h('div', { class: 'hand', role: 'group', 'aria-label': 'Your hand' }, cards),
     h('div', { class: 'deal-actions' },
-      h('button', { type: 'button', class: 'action-btn big', id: 'draft-it', disabled: !sel, onclick: draftSelected }, icon('wrench'), sel ? `Draft the ${sel.car}` : 'Pick a car first'),
+      h('button', { type: 'button', class: 'action-btn big', id: 'draft-it', disabled: !sel, onclick: draftSelected }, icon('wrench'), draftLabel(sel)),
+      respec ? null : h('button', { type: 'button', class: 'ghost-btn', id: 'edit-specs', disabled: !sel, onclick: () => editSelectedSpecs() }, icon('gear'), 'Stock specs'),
       h('span', { class: 'hint' }, h('kbd', { text: '1' }), '–', h('kbd', { text: String(d.hand.length) }), ' pick · ', h('kbd', { text: 'Enter' }), ' draft · ', h('kbd', { text: 'Esc' }), ' lobby')),
-  );
+  ].filter(Boolean));
 }
+
+const draftLabel = (car) => (!car ? 'Pick one first' : car.needsSpecs ? `Fill in the ${car.car}` : car.target ? `Re-spec the ${car.car}` : `Draft the ${car.car}`);
 
 function layoutLine(c) {
   const where = c.drivetrain === 'FWD' ? 'Front-drive' : c.frontPct <= 39 ? 'Rear-engined' : c.frontPct <= 44 ? 'Mid-engined' : c.frontPct >= 56 ? 'Heavy nose' : 'Front-engined';
@@ -415,15 +633,50 @@ function selectCard(i) {
   const car = state.deal.hand[i];
   if (btn && car) {
     btn.disabled = false;
-    btn.replaceChildren(icon('wrench'), `Draft the ${car.car}`);
+    btn.replaceChildren(icon('wrench'), draftLabel(car));
   }
+  const edit = $('#edit-specs');
+  if (edit) edit.disabled = !car;
+  if (state.deal.game === 'respec') $('#deal-strip')?.replaceChildren(...dealStripChips(state.deal));
   $(`.car-card[data-i="${i}"]`)?.focus({ preventScroll: true });
+}
+
+/** Re-deal the same deal (same seed or date) after stock specs change, keeping the picked car. */
+async function redeal(key, thenDraft = false) {
+  const d = state.deal;
+  const ok = await startDeal(d.mode, { seed: d.mode === 'free' ? d.seed : null, selectKey: key });
+  if (ok && thenDraft) draftSelected();
+}
+
+function editSelectedSpecs() {
+  const car = state.deal?.hand[state.selected];
+  if (!car) return;
+  openSpecDialog({
+    car: car.car,
+    stockPi: car.basePi ?? '',
+    drivetrain: car.drivetrain,
+    drivetrainSource: car.drivetrainSource,
+    hp: car.powerGiven ? car.hp : '',
+    kg: car.weightGiven ? car.kg : '',
+    fromList: car.source === 'fh6',
+    onSaved: () => redeal(car.key),
+  });
 }
 
 function draftSelected() {
   if (state.selected < 0) return;
+  const d = state.deal;
+  const car = d.hand[state.selected];
+  if (car.needsSpecs) {
+    openSpecDialog({ car: car.car, drivetrain: car.drivetrain, drivetrainSource: car.drivetrainSource, onSaved: () => redeal(car.key, true) });
+    return;
+  }
+  if (!car.target && car.basePi >= d.cap.pi) {
+    toast(`The ${car.car} is already ${car.basePi} PI stock, at or over the ${d.cap.label} cap. Pick another car.`, true);
+    return;
+  }
   state.phase = 'build';
-  state.choices = stockChoices();
+  state.choices = startChoices(car);
   savePlay();
   go('play');
 }
@@ -435,38 +688,58 @@ let buildCtx = null;
 function renderBuild(root) {
   const d = state.deal;
   const car = d.hand[state.selected];
-  const limits = limitsOf(d);
+  const limits = limitsFor(d, car);
   const cats = resolveOptions(car);
+  const respec = !!car.fitted;
+  const t = car.target;
 
-  const catEls = cats.map((cat) => h('fieldset', { class: 'cat' },
-    h('legend', {}, h('b', { text: cat.label }), h('small', { text: cat.blurb })),
-    h('div', { class: 'opts' }, cat.options.map((o) => {
-      const input = h('input', { type: 'radio', name: `cat-${cat.id}`, value: o.id, 'data-cat': cat.id });
-      input.checked = state.choices[cat.id] === o.id;
-      input.addEventListener('change', () => choose(cat.id, o.id, input));
-      return h('label', { class: 'opt', 'data-cat': cat.id, 'data-opt': o.id },
-        input,
-        h('span', { class: 'opt-face' },
-          h('span', { class: 'opt-name', text: o.label }),
-          o.id === 'stock' ? h('span', { class: 'opt-meta', text: 'Free · ±0 PI' }) : h('span', { class: 'opt-meta' },
-            h('span', { class: o.pi > 0 ? 'pi-plus' : o.pi < 0 ? 'pi-minus' : '', text: `${signedPi(o.pi)} PI` }),
-            h('span', { text: o.credits ? cr(o.credits) : 'Free' })),
-          o.note ? h('span', { class: 'opt-note', text: o.note }) : null,
-          h('span', { class: 'opt-warn', hidden: true })));
-    }))));
+  const catEls = cats.map((cat) => {
+    const fit = respec ? cat.options.find((x) => x.id === car.fitted[cat.id]) : null;
+    return h('fieldset', { class: 'cat' },
+      h('legend', {}, h('b', { text: cat.label }), h('small', { text: fit ? `On the car: ${fit.label}. ${cat.blurb}` : cat.blurb })),
+      h('div', { class: 'opts' }, cat.options.map((o) => {
+        const input = h('input', { type: 'radio', name: `cat-${cat.id}`, value: o.id, 'data-cat': cat.id });
+        input.checked = state.choices[cat.id] === o.id;
+        input.addEventListener('change', () => choose(cat.id, o.id, input));
+        let meta;
+        if (fit && o.id === fit.id) meta = h('span', { class: 'opt-meta' }, h('span', { class: 'fitted-tag', text: 'ON THE CAR' }), h('span', { text: 'Free · ±0 PI' }));
+        else if (fit) {
+          const dpi = o.pi - fit.pi;
+          const cost = partCost(fit, o);
+          meta = h('span', { class: 'opt-meta' },
+            h('span', { class: dpi > 0 ? 'pi-plus' : dpi < 0 ? 'pi-minus' : '', text: `${signedPi(dpi)} PI` }),
+            h('span', { text: cost.action === 'strip' ? `Labour ${cr(cost.credits)}` : cost.credits ? cr(cost.credits) : 'Free' }));
+        } else if (o.id === 'stock') meta = h('span', { class: 'opt-meta', text: 'Free · ±0 PI' });
+        else meta = h('span', { class: 'opt-meta' }, h('span', { class: o.pi > 0 ? 'pi-plus' : o.pi < 0 ? 'pi-minus' : '', text: `${signedPi(o.pi)} PI` }), h('span', { text: o.credits ? cr(o.credits) : 'Free' }));
+        return h('label', { class: `opt${fit && o.id === fit.id ? ' fitted' : ''}`, 'data-cat': cat.id, 'data-opt': o.id },
+          input,
+          h('span', { class: 'opt-face' },
+            h('span', { class: 'opt-name', text: o.label }),
+            meta,
+            o.note ? h('span', { class: 'opt-note', text: o.note }) : null,
+            h('span', { class: 'opt-warn', hidden: true })));
+      })));
+  });
 
+  const kicker = respec ? `RE-SPEC · ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE'}` : `FROM STOCK · ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE'}`;
   const rail = h('aside', { class: 'rail', 'aria-label': 'Build meters' },
     h('div', { class: 'panel rail-car' },
-      h('span', { class: 'panel-kicker', text: d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE DRAFT' }),
+      h('span', { class: 'panel-kicker', text: kicker }),
       h('div', { class: 'rail-name', text: car.car }),
-      h('div', { class: 'rail-tags' }, h('span', { id: 'rail-class' }), dtTag(car), h('span', { class: 'tag', id: 'rail-dt' }))),
+      h('div', { class: 'rail-tags' }, respec ? [classChip(car.currentClass, car.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' })] : null, h('span', { id: 'rail-class' }), dtTag(car), h('span', { class: 'tag', id: 'rail-dt' })),
+      respec ? h('div', { class: 'rail-real' }, 'Real time ', h('b', { text: formatTime(car.realMs) }), ` at ${car.currentClass} ${car.currentPi}`, car.status ? h('span', { class: 'muted', text: ` · “${car.status}”` }) : null) : null,
+      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null),
     h('div', { class: 'panel meter', id: 'meter-budget' },
       h('div', { class: 'meter-head' }, h('span', { text: 'BUDGET' }), h('strong', { id: 'budget-text' })),
-      h('div', { class: 'bar', role: 'meter', id: 'budget-bar', 'aria-label': 'Credits spent', 'aria-valuemin': '0', 'aria-valuemax': String(d.budget) }, h('div', { class: 'bar-fill', id: 'budget-fill' })),
+      h('div', { class: 'bar', role: 'meter', id: 'budget-bar', 'aria-label': 'Credits spent', 'aria-valuemin': '0', 'aria-valuemax': String(limits.budget) }, h('div', { class: 'bar-fill', id: 'budget-fill' })),
       h('div', { class: 'meter-foot' }, h('span', { id: 'budget-left' }), h('span', { id: 'budget-pct' }))),
     h('div', { class: 'panel meter', id: 'meter-pi' },
-      h('div', { class: 'meter-head' }, h('span', { text: 'PI vs CAP' }), h('strong', { id: 'pi-text' })),
-      h('div', { class: 'bar', role: 'meter', id: 'pi-bar', 'aria-label': 'Performance index', 'aria-valuemin': String(car.basePi), 'aria-valuemax': String(d.cap.pi) }, h('div', { class: 'bar-fill', id: 'pi-fill' })),
+      h('div', { class: 'meter-head' }, h('span', { text: respec ? 'PI vs TARGET' : 'PI vs CAP' }), h('strong', { id: 'pi-text' })),
+      h('div', { class: `bar${respec ? ' windowed' : ''}`, role: 'meter', id: 'pi-bar', 'aria-label': respec ? `Performance index; target ${t.min} to ${t.pi}` : 'Performance index', 'aria-valuemin': String(respec ? Math.min(t.min, car.currentPi) : car.basePi), 'aria-valuemax': String(respec ? Math.max(t.pi, car.currentPi) : d.cap.pi) },
+        respec ? h('div', { class: 'bar-zone', id: 'pi-zone' }) : null,
+        h('div', { class: 'bar-fill', id: 'pi-fill' }),
+        respec ? h('div', { class: 'bar-tick', id: 'pi-tick', title: `The build now: ${car.currentPi}` }) : null),
+      respec ? h('div', { class: 'bar-legend' }, h('span', {}, h('i', { class: 'zone' }), `${t.label} window ${t.min}–${t.pi}`), h('span', {}, h('i', { class: 'tick' }), `was ${car.currentPi}`)) : null,
       h('div', { class: 'meter-foot' }, h('span', { id: 'pi-left' }), h('span', { id: 'pi-sweet' }))),
     h('div', { class: 'panel meter' },
       h('div', { class: 'meter-head' }, h('span', { text: 'BALANCE' }), h('strong', { id: 'rot-text' })),
@@ -476,21 +749,28 @@ function renderBuild(root) {
     h('div', { class: 'js-badge', id: 'js-badge' }, h('span', { class: 'js-mark', text: 'JS' }), h('div', {}, h('strong', { id: 'js-title' }), h('span', { id: 'js-text' }))),
     h('div', { class: 'panel spec-grid', id: 'spec-grid' }),
     h('div', { class: 'rail-actions' },
-      h('button', { type: 'button', class: 'action-btn big', id: 'lock-in', onclick: lockIn }, icon('bolt'), 'Lock in & predict'),
+      h('button', { type: 'button', class: 'action-btn big', id: 'lock-in', onclick: lockIn, 'aria-describedby': 'lock-why' }, icon('bolt'), 'Lock in & predict'),
+      h('div', { class: 'lock-why', id: 'lock-why', role: 'status' }),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.phase = 'deal'; savePlay(); go('play'); } }, icon('back'), 'Back to the deal'),
-        h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.choices = stockChoices(); savePlay(); renderBuild(root); toast('Back to stock.'); } }, icon('reset'), 'Reset'))));
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.choices = startChoices(car); savePlay(); renderBuild(root); toast(respec ? 'Back to the build as it was.' : 'Back to stock.'); } }, icon('reset'), 'Reset'))));
+
+  const head = respec
+    ? h('div', {},
+      h('div', { class: 'eyebrow', text: `RE-SPEC / ${car.currentClass} ${car.currentPi} → ${t.label} / ${num(limits.budget)} CR` }),
+      h('h1', {}, t.dir === 'down' ? 'Strip it to ' : 'Push it to ', h('span', { text: `${t.label}.` })),
+      h('p', {}, `Land between ${t.min} and ${t.pi} PI. Every option is priced from what's on the car now: taking PI off costs labour (a quarter of the dearer part, at least 500 CR) and refunds nothing; putting PI on costs the new part's price. `, h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'))
+    : h('div', {},
+      h('div', { class: 'eyebrow', text: `FROM STOCK / ${d.cap.label} CAP / ${num(d.budget)} CR` }),
+      h('h1', {}, 'Spend it ', h('span', { text: 'well.' })),
+      h('p', {}, `Stock ${car.baseClass} ${car.basePi}. Stay inside the budget and the cap. PI under the cap is pace left on the table, but grip beats power on a climb. Hit the JS zone for the driver bonus. `, h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'));
 
   root.replaceChildren(
     stepper('build'),
-    h('div', { class: 'page-head' },
-      h('div', {},
-        h('div', { class: 'eyebrow', text: `BUILD / ${d.cap.label} CAP / ${num(d.budget)} CR` }),
-        h('h1', {}, 'Spend it ', h('span', { text: 'well.' })),
-        h('p', {}, 'Stay inside the budget and the cap. PI under the cap is pace left on the table, but grip beats power on a climb. Hit the JS zone for the driver bonus. ', h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'))),
+    h('div', { class: 'page-head' }, head),
     h('div', { class: 'build-grid' }, h('div', { class: 'cats' }, catEls), rail));
 
-  buildCtx = { car, limits, cats, lastClass: null };
+  buildCtx = { car, limits, cats, lastClass: null, respec };
   refreshBuild();
 }
 
@@ -513,13 +793,13 @@ function choose(catId, optId, input) {
 }
 
 function refreshBuild() {
-  const { car, limits, cats } = buildCtx;
+  const { car, limits, cats, respec } = buildCtx;
   const b = computeBuild(car, state.choices, limits);
-  const d = state.deal;
+  const budget = limits.budget;
 
   // Budget meter
-  const spentPct = Math.min(100, (b.credits / d.budget) * 100);
-  $('#budget-text').replaceChildren(num(b.credits), h('em', { text: ` / ${num(d.budget)}` }));
+  const spentPct = Math.min(100, (b.credits / budget) * 100);
+  $('#budget-text').replaceChildren(num(b.credits), h('em', { text: ` / ${num(budget)}` }));
   const bf = $('#budget-fill');
   bf.style.width = `${spentPct}%`;
   bf.classList.toggle('hot', spentPct >= 90);
@@ -527,19 +807,41 @@ function refreshBuild() {
   $('#budget-left').replaceChildren(h('b', { text: num(b.creditsLeft) }), ' CR left');
   $('#budget-pct').textContent = `${Math.round(spentPct)}% spent`;
 
-  // PI meter: scale from just under the base PI to the cap.
-  const lo = car.basePi - 20;
-  const piPct = Math.max(0, Math.min(100, ((b.pi - lo) / (d.cap.pi - lo)) * 100));
-  $('#pi-text').replaceChildren(String(b.pi), h('em', { text: ` / ${d.cap.pi}` }));
   const pf = $('#pi-fill');
-  pf.style.width = `${piPct}%`;
-  const sweet = b.piLeft <= 5;
-  pf.classList.toggle('hot', sweet);
-  $('#pi-bar').setAttribute('aria-valuenow', String(b.pi));
-  $('#pi-left').replaceChildren(h('b', { text: String(b.piLeft) }), ' PI left under the cap');
   const sw = $('#pi-sweet');
-  sw.className = sweet ? 'sweet' : '';
-  sw.textContent = sweet ? (b.piLeft === 0 ? 'ON THE CAP' : 'SWEET SPOT') : '';
+  $('#pi-bar').setAttribute('aria-valuenow', String(b.pi));
+  if (respec) {
+    // PI meter for a re-spec: the target window, where the build started, and where it is now.
+    const t = car.target;
+    const lo = Math.min(t.min, car.currentPi, b.pi) - 15;
+    const hi = Math.max(t.pi, car.currentPi, b.pi) + 15;
+    const at = (p) => Math.max(0, Math.min(100, ((p - lo) / (hi - lo)) * 100));
+    pf.style.width = `${at(b.pi)}%`;
+    const zone = $('#pi-zone');
+    zone.style.left = `${at(t.min)}%`;
+    zone.style.width = `${at(t.pi) - at(t.min)}%`;
+    $('#pi-tick').style.left = `${at(car.currentPi)}%`;
+    const inWindow = !b.overPi && !b.underPi;
+    pf.classList.toggle('hot', inWindow);
+    pf.classList.toggle('over', !inWindow);
+    $('#pi-text').replaceChildren(String(b.pi), h('em', { text: ` / ${t.min}–${t.pi}` }));
+    $('#pi-left').replaceChildren(...(b.overPi ? [h('b', { text: String(b.overPi) }), ' PI still to strip']
+      : b.underPi ? [h('b', { text: String(b.underPi) }), ' PI still to add']
+        : [h('b', { text: String(b.piLeft) }), ` PI of room · ${signedPi(b.piChange)} from the build`]));
+    sw.className = inWindow ? 'sweet' : '';
+    sw.textContent = inWindow ? (b.piLeft === 0 ? 'ON TARGET' : 'IN THE WINDOW') : '';
+  } else {
+    // PI meter from stock: scale from just under the stock PI to the cap.
+    const lo = car.basePi - 20;
+    const piPct = Math.max(0, Math.min(100, ((b.pi - lo) / (limits.capPi - lo)) * 100));
+    $('#pi-text').replaceChildren(String(b.pi), h('em', { text: ` / ${limits.capPi}` }));
+    pf.style.width = `${piPct}%`;
+    const sweet = b.piLeft <= 5;
+    pf.classList.toggle('hot', sweet);
+    $('#pi-left').replaceChildren(h('b', { text: String(b.piLeft) }), ' PI left under the cap');
+    sw.className = sweet ? 'sweet' : '';
+    sw.textContent = sweet ? (b.piLeft === 0 ? 'ON THE CAP' : 'SWEET SPOT') : '';
+  }
 
   // Class chip, with a pop when the class changes
   const chip = $('#rail-class');
@@ -580,6 +882,11 @@ function refreshBuild() {
       ['TYRES', b.compound === 'semi' ? 'Semi' : b.compound[0].toUpperCase() + b.compound.slice(1)], ['AERO', { none: 'None', front: 'Splitter', rear: 'Wing', full: 'Full' }[b.aero]], ['WIDTHS', `${b.widths.front}/${b.widths.rear}`]]
       .map(([k, v]) => h('div', {}, h('span', { text: k }), h('b', { text: v, title: v }))));
 
+  // Can it be locked in yet?
+  const problem = lockProblem(b, car.target ?? null);
+  $('#lock-why').textContent = problem ? `Not yet: ${problem}` : '';
+  $('#lock-in').classList.toggle('not-yet', !!problem);
+
   // Warn on options that would bust a limit from here.
   for (const cat of cats) {
     for (const o of cat.options) {
@@ -598,11 +905,18 @@ async function lockIn() {
   if (state.busy || !buildCtx) return;
   const d = state.deal;
   const car = d.hand[state.selected];
+  const problem = lockProblem(computeBuild(car, state.choices, buildCtx.limits), car.target ?? null);
+  if (problem) {
+    shake($('#meter-pi'));
+    toast(`Not yet: ${problem}`, true);
+    return;
+  }
   state.busy = true;
   const btn = $('#lock-in');
   if (btn) btn.disabled = true;
   try {
-    const { draft } = await api('/api/drafts', { method: 'POST', body: { mode: d.mode, seed: d.seed, date: d.date, car: car.car, choices: state.choices } });
+    const opts = d.game === 'stock' ? { board: !!d.opts?.includeBoard, type: d.opts?.type ?? '', country: d.opts?.country ?? '', decade: d.opts?.decade ?? '' } : undefined;
+    const { draft } = await api('/api/drafts', { method: 'POST', body: { mode: d.mode, game: d.game, seed: d.seed, date: d.date, car: car.car, choices: state.choices, opts } });
     state.justLocked = draft.id;
     state.phase = 'lobby';
     state.deal = null;
@@ -633,7 +947,7 @@ async function renderDraft(root, r) {
   }
   const head = h('div', { class: 'page-head' },
     h('div', {},
-      h('div', { class: 'eyebrow', text: `${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE DRAFT'} / ${d.cap.label} CAP / ${num(d.budget)} CR` }),
+      h('div', { class: 'eyebrow', text: `${d.game === 'respec' ? 'RE-SPEC' : d.game === 'stock' ? 'FROM STOCK' : 'CLASSIC'} / ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE DRAFT'} / ${d.game === 'respec' ? `${d.car.currentClass} ${d.car.currentPi} → ${d.cap.label}` : `${d.cap.label} CAP`} / ${num(d.budget)} CR` }),
       h('h1', {}, d.car.car, ' ', h('span', { text: `${d.build.piClass} ${d.build.pi}` }))),
     h('div', { class: 'head-actions' }, h('a', { class: 'ghost-btn', href: '#play' }, icon('cards'), 'Garage')));
   const body = h('div');
@@ -675,11 +989,20 @@ function renderPredict(root, d) {
     return c;
   });
 
+  const rs = d.game === 'respec' && p.anchored;
+  const anchorLine = rs
+    ? h('div', { class: 'anchor-line' }, 'Your real time: ', h('b', { text: formatTime(p.realMs) }), ' → predicted ', h('b', { class: 'accent', text: tenth(p.ms) }), ` at ${b.piClass} ${b.pi}`)
+    : d.game === 'stock'
+      ? h('div', { class: 'anchor-line muted' }, d.car.board
+        ? `Your board has this car at ${d.car.board.class} ${d.car.board.pi} (${formatTime(d.car.board.timeMs)}): a modified build, so the call comes from the PI curve.`
+        : 'No Matsumi time for this car yet: this is the PI curve\'s call.')
+      : null;
   const hero = h('section', { class: `reveal-hero${animate ? '' : ' instant'}` },
-    h('div', { class: 'reveal-kicker', text: 'PREDICTED MATSUMI CLIMB' }),
-    h('div', { class: 'reveal-car', text: `${d.car.car} · ${b.piClass} ${b.pi} · ${b.drivetrain}${b.js ? ' · JS Spec' : ''}` }),
+    h('div', { class: 'reveal-kicker', text: rs ? 'PREDICTED MATSUMI CLIMB · RE-SPEC' : 'PREDICTED MATSUMI CLIMB' }),
+    h('div', { class: 'reveal-car', text: rs ? `${d.car.car} · ${d.car.currentClass} ${d.car.currentPi} → ${b.piClass} ${b.pi} · ${b.drivetrain}${b.js ? ' · JS Spec' : ''}` : `${d.car.car} · ${b.piClass} ${b.pi} · ${b.drivetrain}${b.js ? ' · JS Spec' : ''}` }),
     timeEl,
-    h('div', { class: 'band-line' }, `± ${secs(p.bandMs)} `, h('small', { text: '(80% band from your real runs)' })),
+    anchorLine,
+    h('div', { class: 'band-line' }, `± ${secs(p.bandMs)} `, h('small', { text: rs ? `(anchored on your real run; a fresh car would be ±${secs(p.stockBandMs)})` : '(80% band from your real runs)' })),
     bandViz,
     h('div', { class: 'place-chips' }, chips),
     h('div', { class: 'reveal-actions' },
@@ -696,7 +1019,16 @@ function renderPredict(root, d) {
 
   // Breakdown
   const baseS = p.baseMs / 1000;
-  const items = [h('li', {}, h('span', {}, `Base: PI curve at ${b.pi}`), h('span', { class: 'pct', text: '' }), h('span', { class: 'sec', text: formatTime(p.baseMs) }))];
+  const items = rs
+    ? [
+      h('li', {}, h('span', { text: `Your real run at ${d.car.currentClass} ${d.car.currentPi}` }), h('span', { class: 'pct', text: '' }), h('span', { class: 'sec', text: formatTime(p.realMs) })),
+      h('li', {},
+        h('span', { text: `PI change ${signedPi(p.piChange)} × ${Math.abs(p.slope).toFixed(3)} s/PI` }),
+        h('span', { class: 'pct', text: '' }),
+        h('span', { class: `sec ${p.curveMs < 0 ? 'faster' : 'slower'}`, text: `${p.curveMs > 0 ? '+' : p.curveMs < 0 ? '−' : '±'}${(Math.abs(p.curveMs) / 1000).toFixed(2)}s` }),
+        h('small', { text: 'The fitted curve\'s slope across the change (smoothed over 40 PI), applied to your real time.' })),
+    ]
+    : [h('li', {}, h('span', {}, `Base: PI curve at ${b.pi}`), h('span', { class: 'pct', text: '' }), h('span', { class: 'sec', text: formatTime(p.baseMs) }))];
   for (const a of p.adjustments) {
     const sec = baseS * a.pct / 100;
     items.push(h('li', {},
@@ -705,12 +1037,12 @@ function renderPredict(root, d) {
       h('span', { class: `sec ${a.pct < 0 ? 'faster' : 'slower'}`, text: `${sec > 0 ? '+' : '−'}${Math.abs(sec).toFixed(2)}s` }),
       h('small', { text: a.why })));
   }
-  if (!p.adjustments.length) items.push(h('li', {}, h('span', { class: 'muted', text: 'No adjustments: a textbook build for its PI.' }), h('span'), h('span')));
+  if (!p.adjustments.length) items.push(h('li', {}, h('span', { class: 'muted', text: rs ? 'No change in adjustments: the parts you changed don\'t move the nudges.' : 'No adjustments: a textbook build for its PI.' }), h('span'), h('span')));
   items.push(h('li', { class: 'total' }, h('span', { text: 'Predicted' }), h('span', { class: 'pct', text: `${p.adjPct > 0 ? '+' : p.adjPct < 0 ? '−' : ''}${Math.abs(p.adjPct).toFixed(2)}%` }), h('span', { class: 'sec', text: formatTime(p.ms) })));
 
   const buildPanel = h('section', { class: 'panel panel-pad' },
     h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'THE BUILD' }), h('h2', { text: `${num(b.credits)} of ${num(d.budget)} CR` }))),
-    h('ul', { class: 'parts' }, b.parts.length ? b.parts.map((x) => h('li', {}, h('span', { text: `${x.categoryLabel}: ${x.label}` }), h('span', { text: `${signedPi(x.pi)} PI · ${cr(x.credits)}` }))) : h('li', {}, h('span', { text: 'Bone stock. Brave.' }), h('span'))),
+    h('ul', { class: 'parts' }, b.parts.length ? b.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI · ${x.action === 'strip' ? 'labour ' : ''}${cr(x.credits)}` }))) : h('li', {}, h('span', { text: rs ? 'No changes.' : 'Bone stock. Brave.' }), h('span'))),
     h('p', { class: 'build-line', text: `${num(b.hp)} hp · ${num(b.kg)} kg · ${b.pw} hp/t · rotation ${b.rotation > 0 ? '+' : ''}${b.rotation} · bite ${b.bite}${b.js ? ' · JS Spec' : ''}` }));
   root.replaceChildren(h('div', { class: 'reveal-grid' },
     h('div', { class: 'stack' }, hero, buildPanel),
@@ -723,6 +1055,12 @@ function renderPredict(root, d) {
         h('ul', { class: 'breakdown' }, items)))));
 
   if (animate) rollTime(timeEl, p.ms);
+}
+
+/** "Strip Engine: Race → Stock" for a re-spec change, "Engine: Race" for a part bought from stock. */
+function partLine(x) {
+  if (!x.action || !x.from) return `${x.categoryLabel}: ${x.label}`;
+  return `${{ strip: 'Strip', add: 'Add', swap: 'Swap' }[x.action]} ${x.categoryLabel.toLowerCase()}: ${x.from} → ${x.label}`;
 }
 
 function rollTime(el, target) {
@@ -894,7 +1232,7 @@ function renderRunForm(root, d) {
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'GO SET IT FOR REAL' }),
       h('h2', { text: 'What did you run?' }),
-      h('p', { text: `Build it in the game, run Matsumi Climb, and type your time. The prediction is ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}.` }),
+      h('p', { text: `${d.game === 'respec' ? 'Make those changes to your build in the game' : 'Build it in the game'}, run Matsumi Climb, and type your time. The prediction is ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}.` }),
       h('form', { class: 'time-form', onsubmit: submit },
         input,
         h('button', { type: 'submit', class: 'action-btn big' }, icon('flag'), 'Log it')),
@@ -903,7 +1241,7 @@ function renderRunForm(root, d) {
       h('span', { class: 'panel-kicker', text: 'THE TARGET' }),
       h('h2', { text: formatTime(d.prediction.ms) }),
       h('p', { text: `Beat it and the streak goes on. Inside ±${secs(d.prediction.bandMs)} counts as "in the band". Within 0.25 s and the model takes a bow.` }),
-      h('ul', { class: 'parts' }, d.build.parts.map((x) => h('li', {}, h('span', { text: `${x.categoryLabel}: ${x.label}` }), h('span', { text: `${signedPi(x.pi)} PI` })))),
+      h('ul', { class: 'parts' }, d.build.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI` })))),
       h('div', { class: 'result-actions' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Starting tune'),
         h('button', { type: 'button', class: 'danger-btn', onclick: () => abandon(d) }, icon('trash'), 'Bin this draft')))));
@@ -954,6 +1292,7 @@ async function renderHistory(root) {
     const tr = h('tr', { class: 'row', tabindex: '0', onclick: () => go(`d/${d.id}/${r ? 'run' : 'predict'}`), onkeydown: (e) => { if (e.key === 'Enter') go(`d/${d.id}/${r ? 'run' : 'predict'}`); } },
       h('td', { class: 't', text: d.date }),
       h('td', {}, h('span', { class: d.mode === 'daily' ? 'tag hot' : 'tag', text: d.mode === 'daily' ? 'DAILY' : 'FREE' })),
+      h('td', {}, gameTag(d.game)),
       h('td', { class: 'car', text: d.car.car }),
       h('td', {}, classChip(d.cap.cls, d.cap.pi)),
       h('td', {}, classChip(d.build.piClass, d.build.pi)),
@@ -964,7 +1303,7 @@ async function renderHistory(root) {
     return tr;
   });
   root.replaceChildren(head, h('section', { class: 'panel panel-pad' }, h('div', { class: 'table-wrap' }, h('table', { class: 'history' },
-    h('thead', {}, h('tr', {}, ['DATE', 'MODE', 'CAR', 'CAP', 'BUILD', 'PREDICTED', 'REAL', 'Δ', 'TROPHIES'].map((t) => h('th', { scope: 'col', text: t })))),
+    h('thead', {}, h('tr', {}, ['DATE', 'MODE', 'GAME', 'CAR', 'TARGET', 'BUILD', 'PREDICTED', 'REAL', 'Δ', 'TROPHIES'].map((t) => h('th', { scope: 'col', text: t })))),
     h('tbody', {}, rows)))));
 }
 
@@ -1025,6 +1364,8 @@ async function renderModel(root) {
         h('p', {}, h('strong', { text: '1. The curve. ' }), 'Time against PI on every run on your board, fitted with median isotonic regression: pool-adjacent-violators, pooling by median. It can only go down as PI goes up, and one slow sleeper build can\'t drag it around. Straight lines join the fitted blocks.'),
         h('p', {}, h('strong', { text: '2. The adjustments. ' }), 'Percentage nudges for drivetrain, power-to-weight balance, tyres, aero and handling balance, listed below. Your board has no drivetrain or power data, so these are documented priors, not fitted.'),
         h('p', {}, h('strong', { text: '3. The band. ' }), 'The 80th percentile of how far off the curve was on the 20 runs nearest in PI (leave-one-out), never under 0.75 s, plus half of whatever the adjustments moved the time. Sparse classes get wider bands.'),
+        h('p', {}, h('strong', { text: '4. Re-spec. ' }), 'A re-spec starts from the build\'s real time, not the curve. It moves by the curve\'s slope across the PI change (smoothed over 40 PI, so it can never go the wrong way) and by the change in adjustments between the build as it was and as it is now. The band is tighter because your real run already holds what the curve can\'t know (the car, the tune, you): what\'s left is run-to-run noise (0.6 s) and slope error that grows with the change (0.03 s per PI), never wider than a fresh car\'s band.'),
+        h('p', {}, h('strong', { text: '5. From stock. ' }), 'The car starts at its real stock PI (from the FH6 list or your stock specs) and the call is the curve at the finished build\'s PI plus the adjustments. If the car has never been on your board, that\'s all there is to go on, and the page says so.'),
         h('p', {}, 'Honest note: a straight line has a similar mean miss (it wins on a couple of big outliers), but the isotonic curve has the smaller typical miss and follows the board where it bends, like the jump from R to X.'))),
       h('div', { class: 'stack' },
         h('section', { class: 'panel panel-pad' },
@@ -1037,7 +1378,8 @@ async function renderModel(root) {
             metric('IN-SAMPLE', `±${m.inSampleMae.toFixed(2)}s`, 'Mean miss on the data it was fitted on (flatters it)'),
             metric('STRAIGHT LINE', `±${m.linearLooMae.toFixed(2)}s`, 'A least-squares line, leave-one-out, for comparison'),
             metric('IGNORING PI', `±${m.flatLooMae.toFixed(2)}s`, 'Just guessing the median time'),
-            metric('BIAS', `${m.looBias > 0 ? '+' : ''}${m.looBias.toFixed(2)}s`, 'Median signed miss: + means runs were slower than called'))))),
+            metric('BIAS', `${m.looBias > 0 ? '+' : ''}${m.looBias.toFixed(2)}s`, 'Median signed miss: + means runs were slower than called'),
+            m.anchorPairs ? metric('ANCHORED ON REPEATS', `±${m.anchorMae.toFixed(2)}s`, `${m.anchorPairs} pairs of runs of the same car (plain curve: ±${m.anchorCurveMae.toFixed(2)}s). They're different builds of the car, so this is a tough test of anchoring, not the re-spec band.`) : null)))),
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'THE ADJUSTMENTS' }),
       h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table' },
@@ -1051,6 +1393,7 @@ async function renderModel(root) {
           ['Balance', 'Rotation 5+: +0.8% · −2 or less: +0.5%', 'Spinning or washing wide'],
           ['JS Spec', '−0.4%', 'Front grip, rear problems: the build you drive best'],
           ['Cap', 'Total held to ±6%', 'So the curve stays the boss'],
+          ['Re-spec', 'Only the change between the old and new build', 'Your real time already has the old build\'s nudges in it'],
         ].map((row) => h('tr', {}, row.map((c, i) => h('td', { class: i === 1 ? 'mono' : '', text: c })))))))),
   );
 }
@@ -1109,6 +1452,153 @@ function modelChart(model, curve) {
   return wrap;
 }
 
+// ---------- stock specs: the dialog ----------
+
+/**
+ * "What's the stock class and PI of the …?" A native <dialog>: Esc closes it, focus stays inside.
+ * Checked with the same validateStockSpec the server uses, then saved.
+ */
+function openSpecDialog({ car = '', stockPi = '', drivetrain = 'RWD', drivetrainSource = '', hp = '', kg = '', fromList = false, editableName = false, onSaved }) {
+  $('dialog.spec-dialog')?.remove();
+  const err = h('p', { class: 'form-error', role: 'alert' });
+  const field = (id, label, input, hint) => h('label', { class: 'field', for: id }, h('span', {}, label, hint ? h('small', { text: ` ${hint}` }) : null), input);
+  const nameIn = h('input', { id: 'spec-car', autocomplete: 'off', maxlength: '120', value: car });
+  const piIn = h('input', { id: 'spec-pi', inputmode: 'numeric', autocomplete: 'off', maxlength: '3', placeholder: 'e.g. 712', value: stockPi === null ? '' : String(stockPi) });
+  const clsIn = h('select', { id: 'spec-class' }, h('option', { value: '', text: 'Class' }), CLASSES.map((c) => h('option', { value: c, text: c })));
+  const syncClass = () => { const n = Number(piIn.value); if (Number.isInteger(n) && n >= 100 && n <= 999) clsIn.value = classForPi(n); };
+  piIn.addEventListener('input', syncClass);
+  syncClass();
+  const dtWrap = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Drivetrain' }, DRIVETRAIN_CHOICES.map((dt) => {
+    const r = h('input', { type: 'radio', name: 'spec-dt', value: dt, id: `spec-dt-${dt}` });
+    r.checked = dt === drivetrain;
+    return h('label', { for: `spec-dt-${dt}` }, r, h('span', { text: dt }));
+  }));
+  const hpIn = h('input', { id: 'spec-hp', inputmode: 'numeric', autocomplete: 'off', placeholder: 'optional', value: hp ? String(hp) : '' });
+  const kgIn = h('input', { id: 'spec-kg', inputmode: 'numeric', autocomplete: 'off', placeholder: 'optional', value: kg ? String(kg) : '' });
+  const fields = { car: nameIn, stockPi: piIn, stockClass: clsIn, drivetrain: dtWrap, hp: hpIn, kg: kgIn };
+  const dlg = h('dialog', { class: 'spec-dialog', 'aria-labelledby': 'spec-title' });
+  const close = () => dlg.close();
+  const submit = async (e) => {
+    e.preventDefault();
+    const input = { car: nameIn.value, stockPi: piIn.value, stockClass: clsIn.value, drivetrain: $('input[name="spec-dt"]:checked', dlg)?.value ?? '', hp: hpIn.value, kg: kgIn.value };
+    const v = validateStockSpec(input);
+    Object.values(fields).forEach((el) => el.removeAttribute('aria-invalid'));
+    if (!v.ok) {
+      err.textContent = v.error;
+      const bad = fields[v.field];
+      bad?.setAttribute('aria-invalid', 'true');
+      (v.field === 'drivetrain' ? $('input', dtWrap) : bad)?.focus();
+      return;
+    }
+    try {
+      const { spec } = await api('/api/stock-specs', { method: 'POST', body: v.spec });
+      close();
+      toast(`Saved: ${spec.car} is ${spec.stockClass} ${spec.stockPi} ${spec.drivetrain} stock.`);
+      await refreshStatus();
+      onSaved?.(spec);
+    } catch (e2) {
+      err.textContent = e2.message;
+    }
+  };
+  const guess = drivetrainSource === 'guess';
+  dlg.append(h('form', { class: 'spec-form', onsubmit: submit, novalidate: true },
+    h('div', { class: 'spec-head' },
+      h('span', { class: 'panel-kicker', text: 'STOCK SPECS' }),
+      h('h2', { id: 'spec-title', text: editableName ? 'Add a car\'s stock specs' : `What's the stock class and PI of the ${car}?` }),
+      h('p', { text: fromList ? 'Pre-filled from the FH6 list. Fix anything that\'s wrong, especially a drivetrain marked with a ?.' : '(from the game\'s car menu, before any upgrades)' })),
+    editableName ? field('spec-car', 'Car', nameIn) : null,
+    h('div', { class: 'spec-row' }, field('spec-pi', 'Stock PI', piIn), field('spec-class', 'Class', clsIn)),
+    h('div', { class: 'field' }, h('span', {}, 'Drivetrain', guess ? h('small', { text: ' (guessed: check it)' }) : null), dtWrap),
+    h('div', { class: 'spec-row' }, field('spec-hp', 'Power', hpIn, 'hp'), field('spec-kg', 'Weight', kgIn, 'kg')),
+    err,
+    h('div', { class: 'result-actions' },
+      h('button', { type: 'submit', class: 'action-btn' }, icon('flag'), 'Save stock specs'),
+      h('button', { type: 'button', class: 'ghost-btn', onclick: close }, 'Cancel'))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  (editableName && !car ? nameIn : piIn).focus();
+  return dlg;
+}
+
+// ---------- stock specs: the page ----------
+
+async function renderStock(root) {
+  root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Opening the spec book…'));
+  const data = await api('/api/stock-specs');
+  const fh6 = data.fh6;
+  const reload = () => renderStock(root);
+  const when = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  const getBtn = h('button', { type: 'button', class: 'action-btn', onclick: () => importFh6(getBtn) }, icon('upload'), fh6.available ? 'Update the FH6 car list' : 'Get the FH6 car list');
+  const fileIn = h('input', { type: 'file', id: 'fh6-file', class: 'visually-hidden', accept: '.html,.htm,.json,.txt,text/html,application/json' });
+  fileIn.addEventListener('change', () => { if (fileIn.files[0]) importFh6(null, fileIn.files[0]); });
+  const results = h('div', { class: 'fh6-results', 'aria-live': 'polite' });
+  const search = h('input', { type: 'search', id: 'fh6-q', placeholder: fh6.available ? 'Find a car in the list, e.g. Giulia' : 'Get the list first', disabled: !fh6.available || null, autocomplete: 'off', 'aria-label': 'Find a car in the FH6 list' });
+  let timer;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = search.value.trim();
+      if (q.length < 2) { results.replaceChildren(); return; }
+      const { matches } = await api(`/api/fh6?q=${encodeURIComponent(q)}`);
+      results.replaceChildren(...(matches.length ? matches.map((c) => h('div', { class: 'spec-item' },
+        classChip(c.spec ? c.spec.stockClass : c.stockClass, c.spec ? c.spec.stockPi : c.stockPI),
+        h('div', { class: 'grow' }, h('strong', { text: c.name }), h('small', { text: [c.type, c.country].filter(Boolean).join(' · ') })),
+        dtTag(c.spec ? { drivetrain: c.spec.drivetrain, drivetrainSource: 'player' } : c),
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => openSpecDialog({ car: c.name, stockPi: c.spec?.stockPi ?? c.stockPI, drivetrain: c.spec?.drivetrain ?? c.drivetrain, drivetrainSource: c.spec ? 'player' : c.drivetrainSource, hp: c.spec?.hp ?? '', kg: c.spec?.kg ?? '', fromList: !c.spec, onSaved: reload }) }, c.spec ? 'Edit' : 'Fix'))) : [h('p', { class: 'muted', text: 'No car in the list matches that.' })]));
+    }, 180);
+  });
+
+  const listPanel = h('section', { class: 'panel panel-pad' },
+    h('span', { class: 'panel-kicker', text: 'THE FH6 CAR LIST' }),
+    h('h2', { text: fh6.available ? `${num(fh6.count)} cars on this PC` : 'Not downloaded yet' }),
+    h('p', { text: fh6.available
+      ? `Fetched ${when(fh6.fetchedAt)} from ${fh6.source}${fh6.sourceUpdated ? ` (the list says "Updated ${fh6.sourceUpdated}")` : ''}. From stock deals any of these with no typing: stock class and PI come from the list, the drivetrain is guessed from the name.`
+      : 'Get the official list once and From stock can deal any of its cars with no typing. If forza.net blocks the download, save the page from your browser and import the file.' }),
+    h('div', { class: 'result-actions' }, getBtn, h('label', { class: 'ghost-btn', for: 'fh6-file' }, icon('copy'), 'Import a saved page'), fileIn),
+    h('small', { class: 'fine', text: 'Car list © Microsoft. It is downloaded from forza.net onto this PC only (data/fh6-cars.json, never in git), and only when you click. Also: npm run fh6.' }),
+    h('div', { class: 'fh6-search' }, search, results));
+
+  const specRows = data.specs.map((sp) => h('tr', {},
+    h('td', { class: 'car' }, sp.car, sp.onBoard ? h('span', { class: 'tag', title: 'This car is on your Matsumi board', text: 'BOARD' }) : null),
+    h('td', {}, classChip(sp.stockClass, sp.stockPi)),
+    h('td', { text: sp.drivetrain }),
+    h('td', { class: 'mono', text: sp.hp ? `${num(sp.hp)} hp` : '—' }),
+    h('td', { class: 'mono', text: sp.kg ? `${num(sp.kg)} kg` : '—' }),
+    h('td', { class: 'row-actions' },
+      h('button', { type: 'button', class: 'ghost-btn', 'aria-label': `Edit ${sp.car}`, onclick: () => openSpecDialog({ car: sp.car, stockPi: sp.stockPi, drivetrain: sp.drivetrain, drivetrainSource: 'player', hp: sp.hp ?? '', kg: sp.kg ?? '', onSaved: reload }) }, 'Edit'),
+      h('button', { type: 'button', class: 'danger-btn', 'aria-label': `Delete ${sp.car}`, onclick: async () => {
+        if (!window.confirm(`Forget the stock specs for the ${sp.car}?`)) return;
+        try { await api(`/api/stock-specs?car=${encodeURIComponent(sp.car)}`, { method: 'DELETE' }); toast('Stock specs removed.'); await refreshStatus(); reload(); } catch (e) { toast(e.message, true); }
+      } }, icon('trash')))));
+
+  const mine = h('section', { class: 'panel panel-pad' },
+    h('div', { class: 'panel-title-row' },
+      h('div', {}, h('span', { class: 'panel-kicker', text: 'YOUR STOCK SPECS' }), h('h2', { text: data.specs.length ? `${data.specs.length} car${data.specs.length === 1 ? '' : 's'}` : 'None yet' })),
+      h('button', { type: 'button', class: 'ghost-btn', onclick: () => openSpecDialog({ editableName: true, onSaved: reload }) }, icon('wrench'), 'Add a car')),
+    data.specs.length
+      ? h('div', { class: 'table-wrap' }, h('table', { class: 'history specs' },
+        h('thead', {}, h('tr', {}, ['CAR', 'STOCK', 'DRIVE', 'POWER', 'WEIGHT', ''].map((t) => h('th', { scope: 'col', text: t })))),
+        h('tbody', {}, specRows)))
+      : h('p', { text: 'Your own entries win over the FH6 list, so this is also where a corrected drivetrain lives.' }));
+
+  const missing = h('section', { class: 'panel panel-pad' },
+    h('span', { class: 'panel-kicker', text: 'YOUR BOARD CARS WITHOUT STOCK SPECS' }),
+    h('h2', { text: data.missing.length ? `${data.missing.length} to go` : 'All done' }),
+    h('p', { text: 'Their board PI is a modified build, not stock. Add specs here, or let From stock ask you when one is dealt.' }),
+    h('div', { class: 'spec-list' }, data.missing.map((c) => h('div', { class: 'spec-item' },
+      h('div', { class: 'grow' }, h('strong', { text: c.car }), h('small', { text: `On your board at ${c.board.class} ${c.board.pi}${c.fh6 ? ` · FH6 list: ${c.fh6.stockClass} ${c.fh6.stockPi} stock` : ''}` })),
+      h('button', { type: 'button', class: 'ghost-btn', onclick: () => openSpecDialog({ car: c.car, stockPi: c.fh6?.stockPi ?? '', drivetrain: c.drivetrain, drivetrainSource: c.drivetrainSource, fromList: !!c.fh6, onSaved: reload }) }, 'Add specs')))));
+
+  root.replaceChildren(
+    h('div', { class: 'page-head' }, h('div', {},
+      h('div', { class: 'eyebrow', text: 'REFERENCE / STOCK SPECS' }),
+      h('h1', {}, 'Stock ', h('span', { text: 'specs.' })),
+      h('p', { text: 'What each car is like before any upgrades: stock class, PI and drivetrain, plus power and weight if you know them. From stock deals use these and the FH6 list.' }))),
+    h('div', { class: 'stock-grid' }, h('div', { class: 'stack' }, listPanel), h('div', { class: 'stack' }, mine, missing)));
+}
+
 // ---------- settings ----------
 
 async function renderSettings(root) {
@@ -1151,6 +1641,8 @@ async function renderSettings(root) {
       h('section', { class: 'panel panel-pad' },
         h('span', { class: 'panel-kicker', text: 'KEYBOARD' }),
         h('div', { class: 'keys-list' },
+          h('kbd', { text: 'R' }), h('span', { text: 'Re-spec mode (in the garage)' }),
+          h('kbd', { text: 'S' }), h('span', { text: 'From-stock mode (in the garage)' }),
           h('kbd', { text: 'D' }), h('span', { text: 'Daily draft (from the garage)' }),
           h('kbd', { text: 'F' }), h('span', { text: 'Free draft / re-deal' }),
           h('kbd', { text: '1–5' }), h('span', { text: 'Pick a card from your hand' }),
@@ -1167,13 +1659,15 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = e.target?.tagName;
   const typing = tag === 'INPUT' && !['radio', 'checkbox'].includes(e.target.type) || tag === 'TEXTAREA' || tag === 'SELECT';
-  if (typing) return;
+  if (typing || document.querySelector('dialog[open]')) return;
   const r = route();
   if (r.view !== 'play') return;
   const k = e.key;
   if (state.phase === 'lobby') {
     if (k === 'd' || k === 'D') { e.preventDefault(); startDeal('daily'); }
     if (k === 'f' || k === 'F') { e.preventDefault(); startDeal('free'); }
+    if (k === 'r' || k === 'R') { e.preventDefault(); setGame('respec'); }
+    if (k === 's' || k === 'S') { e.preventDefault(); setGame('stock'); }
     return;
   }
   if (state.phase === 'deal') {
@@ -1195,6 +1689,9 @@ $('#top-daily').addEventListener('click', () => { if (route().view !== 'play') l
 
 (async () => {
   await refreshStatus();
+  const remembered = state.status?.settings?.game ?? store.get(GAME_KEY);
+  state.game = remembered === 'stock' ? 'stock' : 'respec';
+  state.opts = { ...NO_OPTS, ...(store.get(OPTS_KEY) ?? {}) };
   loadPlay();
   try {
     await refreshDrafts();
