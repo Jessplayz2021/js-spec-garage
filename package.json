@@ -1,0 +1,14 @@
+{
+  "name": "js-spec-garage",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "JS SPEC // GARAGE DRAFT - car-building draft game on your own Matsumi Climb data",
+  "type": "module",
+  "engines": { "node": ">=22.0.0" },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node --test tests/"
+  }
+}

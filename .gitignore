@@ -1,0 +1,11 @@
+# Your drafts, settings and trophies stay on this PC unless you choose to commit them.
+data/
+# Your own paths (copy garage.example.json to garage.local.json).
+garage.local.json
+*.local.*
+# Local screenshots from browser checks.
+.local-screens/
+node_modules/
+*.log
+*.tmp
+.DS_Store

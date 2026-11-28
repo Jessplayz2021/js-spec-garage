@@ -1,0 +1,431 @@
+// The HTTP server: guards, the full draft -> build -> predict -> run flow, the Tune bridge,
+// reading the board, and the Matsumi logging request (against a local fake - never the real one).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createServer, createBoard, loadLocalSettings } from '../server.mjs';
+import { Store } from '../lib/store.mjs';
+import { loadBoard, checkMatsumiUrl, matsumiRunFor } from '../lib/matsumi.mjs';
+import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
+import { resolveOptions } from '../lib/garage.mjs';
+import { loadRemote, parseRemote } from '../lib/remote.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE = path.join(HERE, 'fixtures', 'runs.json');
+const FAKE_TUNE = path.join(HERE, 'fixtures', 'fake-tune.mjs');
+const RUNS = JSON.parse(await fs.readFile(FIXTURE, 'utf8'));
+const TODAY = '2026-11-28';
+
+const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
+const close = (srv) => new Promise((r) => srv.close(r));
+
+function raw(port, urlPath, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, method, headers: { host: `127.0.0.1:${port}`, ...(data ? { 'content-type': 'application/json' } : {}), ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+// ---------- a fake Matsumi that behaves like the real one's guards ----------
+
+function fakeMatsumi() {
+  const received = [];
+  const srv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const reply = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (req.method !== 'GET' && req.headers['x-matsumi'] !== '1') return reply(403, { error: 'Missing app header.' });
+    if (req.url === '/api/runs' && req.method === 'GET') return reply(200, { runs: RUNS.runs, dataFile: 'fake' });
+    if (req.url === '/api/runs' && req.method === 'POST') {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push({ method: req.method, url: req.url, headers: req.headers, body });
+      return reply(201, { run: { id: `m${received.length}`, ...body } });
+    }
+    return reply(404, { error: 'No such API route.' });
+  });
+  return { srv, received };
+}
+
+let dir, store, server, port, matsumi, matsumiPort, matsumiUrl;
+const H = { 'x-garage': '1' };
+
+before(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-http-'));
+  matsumi = fakeMatsumi();
+  matsumiPort = await listen(matsumi.srv);
+  matsumiUrl = `http://127.0.0.1:${matsumiPort}`;
+  store = await new Store(path.join(dir, 'garage.json')).load();
+  const board = createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE }), { ttlMs: 0 });
+  server = createServer({ store, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY });
+  port = await listen(server);
+});
+
+after(async () => {
+  await close(server);
+  await close(matsumi.srv);
+});
+
+// ---------- guards ----------
+
+test('health check', async () => {
+  const r = await raw(port, '/health');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, { ok: true, app: 'js-spec-garage' });
+});
+
+test('host guard refuses other Host headers (DNS rebinding)', async () => {
+  assert.equal((await raw(port, '/health', { headers: { host: 'evil.example' } })).status, 421);
+  assert.equal((await raw(port, '/health', { headers: { host: `evil.example:${port}` } })).status, 421);
+  assert.equal((await raw(port, '/health', { headers: { host: `127.0.0.1:${port + 1}` } })).status, 421);
+  assert.equal((await raw(port, '/health', { headers: { host: `localhost:${port}` } })).status, 200);
+});
+
+test('writes need the x-garage header', async () => {
+  for (const [method, p] of [['POST', '/api/drafts'], ['PUT', '/api/settings'], ['DELETE', '/api/drafts/x'], ['POST', '/api/drafts/x/result'], ['POST', '/api/drafts/x/matsumi']]) {
+    const r = await raw(port, p, { method, body: {} });
+    assert.equal(r.status, 403, `${method} ${p}`);
+    assert.equal(r.json.error, 'Missing app header.');
+  }
+  assert.equal((await raw(port, '/api/settings', { method: 'PUT', headers: { 'x-garage': '0' }, body: {} })).status, 403);
+});
+
+test('only the fixed list of files is served, with a strict CSP', async () => {
+  const home = await raw(port, '/');
+  assert.equal(home.status, 200);
+  assert.match(home.headers['content-security-policy'], /default-src 'self'.*script-src 'self'.*frame-ancestors 'none'/);
+  assert.equal(home.headers['x-content-type-options'], 'nosniff');
+  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs']) assert.equal((await raw(port, p)).status, 200, p);
+  for (const p of ['/server.mjs', '/package.json', '/lib/store.mjs', '/lib/model.mjs', '/data/garage.json', '/tests/fixtures/runs.json', '/..%2fserver.mjs', '/public/index.html']) {
+    assert.equal((await raw(port, p)).status, 404, p);
+  }
+  assert.equal((await raw(port, '/', { method: 'POST' })).status, 404);
+  assert.equal((await raw(port, '/api/nope')).status, 404);
+});
+
+test('bad JSON and oversized bodies are refused', async () => {
+  assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: '{nope' })).status, 400);
+  assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: JSON.stringify({ x: 'a'.repeat(300 * 1024) }) })).status, 413);
+});
+
+// ---------- the game over HTTP ----------
+
+test('status and summary', async () => {
+  const s = await raw(port, '/api/status');
+  assert.equal(s.status, 200);
+  assert.equal(s.json.board.available, true);
+  assert.equal(s.json.board.source, 'api');
+  assert.equal(s.json.board.runs, 99);
+  assert.equal(s.json.tune.available, true);
+  assert.equal(s.json.settings.matsumiLogging, false);
+  const sum = await raw(port, '/api/summary');
+  assert.equal(sum.status, 200);
+  for (const k of ['drafts', 'bestBeat', 'streak']) assert.ok(k in sum.json, k);
+});
+
+test('the model endpoint reports its real-data error', async () => {
+  const r = await raw(port, '/api/model');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.model.n, 99);
+  assert.ok(r.json.model.metrics.looMae > 0);
+  assert.ok(r.json.curve.length > 50);
+});
+
+test('daily deal is the same every time; free deals honour a seed', async () => {
+  const a = await raw(port, '/api/deal?mode=daily');
+  const b = await raw(port, '/api/deal?mode=daily');
+  assert.equal(a.status, 200);
+  assert.deepEqual(a.json.deal, b.json.deal);
+  assert.equal(a.json.deal.date, TODAY);
+  const f1 = await raw(port, '/api/deal?mode=free&seed=777');
+  const f2 = await raw(port, '/api/deal?mode=free&seed=777');
+  assert.deepEqual(f1.json.deal, f2.json.deal);
+  assert.equal((await raw(port, '/api/deal?mode=free&seed=-1')).status, 400);
+  const r1 = await raw(port, '/api/deal?mode=free');
+  assert.ok(Number.isInteger(r1.json.deal.seed));
+});
+
+async function freeDeal(seed) {
+  return (await raw(port, `/api/deal?mode=free&seed=${seed}`)).json.deal;
+}
+
+test('the server rejects builds over the budget or the PI cap', async () => {
+  const d = await freeDeal(4242);
+  const car = d.hand[0];
+  const all = Object.fromEntries(resolveOptions(car).map((c) => [c.id, c.options.reduce((a, o) => (o.credits > a.credits ? o : a)).id]));
+  const r = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'free', seed: d.seed, car: car.car, choices: all } });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /over the (budget|.* cap)/);
+  const wrongCar = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'free', seed: d.seed, car: 'Not A Car', choices: {} } });
+  assert.equal(wrongCar.status, 409);
+});
+
+let played;
+
+test('full flow: draft, predict, tune, real run, achievements, history', async () => {
+  const d = (await raw(port, '/api/deal?mode=daily')).json.deal;
+  const car = d.hand[0];
+  const r = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: { engine: 'street' } } });
+  assert.equal(r.status, 201, r.text);
+  const draft = r.json.draft;
+  assert.equal(draft.mode, 'daily');
+  assert.equal(draft.build.choices.engine, 'street');
+  assert.ok(draft.prediction.ms > 60_000 && draft.prediction.bandMs >= 750);
+  assert.ok(draft.placement.overall >= 1 && draft.placement.overallOf === 100);
+  played = draft;
+
+  // Only one daily per date.
+  const again = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: {} } });
+  assert.equal(again.status, 409);
+  assert.equal((await raw(port, '/api/deal?mode=daily')).json.played, draft.id);
+  assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: '2099-01-01', car: car.car } })).status, 400);
+
+  // Tune bridge (fake Tune lib).
+  const t = await raw(port, `/api/drafts/${draft.id}/tune`);
+  assert.equal(t.status, 200);
+  assert.equal(t.json.available, true);
+  assert.equal(t.json.sheet.sections[0].title, 'Tyres');
+  assert.equal(t.json.sheet.sections[0].rows[0].value, '2.0 bar');
+  assert.equal(t.json.sheet.input.drivetrain, draft.build.drivetrain);
+
+  // The real run.
+  assert.equal((await raw(port, `/api/drafts/${draft.id}/result`, { method: 'POST', headers: H, body: { time: 'fast' } })).status, 400);
+  const beat = draft.prediction.ms - 1500;
+  const res = await raw(port, `/api/drafts/${draft.id}/result`, { method: 'POST', headers: H, body: { time: (beat / 1000).toFixed(3) } });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.draft.result.realMs, beat);
+  assert.equal(res.json.draft.result.beat, true);
+  assert.ok(res.json.draft.result.achievements.includes('first-run'));
+  assert.ok(res.json.draft.result.achievements.includes('daily-driver'));
+  assert.deepEqual(res.json.fresh, res.json.draft.result.achievements, 'all fresh on the first run');
+  assert.equal(res.json.streak, 1);
+  assert.equal((await raw(port, `/api/drafts/${draft.id}/result`, { method: 'POST', headers: H, body: { time: '2:00.000' } })).status, 409);
+
+  const hist = await raw(port, '/api/drafts');
+  assert.equal(hist.json.drafts[0].id, draft.id);
+  assert.equal(hist.json.unlocked['first-run'].count, 1);
+  assert.equal(hist.json.summary.streak, 1);
+  const onDisk = JSON.parse(await fs.readFile(store.file, 'utf8'));
+  assert.equal(onDisk.drafts[0].result.realMs, beat);
+});
+
+// ---------- Matsumi logging ----------
+
+test('Matsumi logging is off by default and only happens on request', async () => {
+  assert.equal(matsumi.received.length, 0, 'nothing was sent during the flow above');
+  const off = await raw(port, `/api/drafts/${played.id}/matsumi`, { method: 'POST', headers: H });
+  assert.equal(off.status, 409);
+  assert.match(off.json.error, /switched off/);
+  assert.equal(matsumi.received.length, 0);
+});
+
+test('Matsumi logging sends exactly the run, with Matsumi\'s header, once', async () => {
+  await raw(port, '/api/settings', { method: 'PUT', headers: H, body: { matsumiLogging: true } });
+  const r = await raw(port, `/api/drafts/${played.id}/matsumi`, { method: 'POST', headers: H });
+  assert.equal(r.status, 201, r.text);
+  assert.equal(matsumi.received.length, 1);
+  const got = matsumi.received[0];
+  assert.equal(got.method, 'POST');
+  assert.equal(got.url, '/api/runs');
+  assert.equal(got.headers['x-matsumi'], '1');
+  assert.match(got.headers['content-type'], /application\/json/);
+  assert.equal(got.headers.host, `127.0.0.1:${matsumiPort}`);
+  assert.deepEqual(Object.keys(got.body).sort(), ['car', 'class', 'date', 'drivetrain', 'notes', 'pi', 'status', 'time'].sort());
+  assert.equal(got.body.car, played.car.car);
+  assert.equal(got.body.pi, played.build.pi);
+  assert.match(got.body.time, /^\d+:\d{2}\.\d{3}$/);
+  assert.ok(['X', 'R', 'S2', 'S1', 'A', 'B', 'C', 'D'].includes(got.body.class));
+  assert.ok(['RWD', 'AWD', 'FWD'].includes(got.body.drivetrain));
+  assert.match(got.body.date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(got.body.status.length <= 120 && got.body.notes.length <= 600);
+  assert.equal(r.json.draft.matsumi.runId, 'm1');
+  // Not twice.
+  assert.equal((await raw(port, `/api/drafts/${played.id}/matsumi`, { method: 'POST', headers: H })).status, 409);
+  assert.equal(matsumi.received.length, 1);
+});
+
+test('when Matsumi is down, logging says so plainly', async () => {
+  const s2 = await new Store(path.join(dir, 'down.json')).load();
+  await s2.updateSettings({ matsumiLogging: true });
+  await s2.addDraft({ ...structuredClone(played), id: 'down', matsumi: null, result: { realMs: 140_000, date: TODAY } });
+  const deadUrl = 'http://127.0.0.1:9'; // nothing listens on the discard port
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: deadUrl, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing.mjs')), matsumiUrl: deadUrl });
+  const p = await listen(srv);
+  try {
+    const r = await raw(p, '/api/drafts/down/matsumi', { method: 'POST', headers: H });
+    assert.equal(r.status, 502);
+    assert.match(r.json.error, /Matsumi isn't running/);
+    // ...and the board falls back to the runs file, and Tune's absence is graceful.
+    const st = await raw(p, '/api/status');
+    assert.equal(st.json.board.source, 'file');
+    assert.equal(st.json.tune.available, false);
+    const t = await raw(p, '/api/drafts/down/tune');
+    assert.equal(t.json.available, false);
+    assert.match(t.json.reason, /Tune not found; open JS SPEC \/\/ TUNE/);
+  } finally {
+    await close(srv);
+  }
+});
+
+test('matsumiRunFor builds the documented body', () => {
+  const body = matsumiRunFor({ ...played, result: { realMs: 139_990, date: TODAY } });
+  assert.equal(body.time, '2:19.990');
+  assert.equal(body.date, TODAY);
+  assert.match(body.status, /^JS Garage draft/);
+});
+
+// ---------- board + config ----------
+
+test('loadBoard: API first, then the file, then a plain reason', async () => {
+  assert.equal((await loadBoard({ url: matsumiUrl, file: null })).source, 'api');
+  const file = await loadBoard({ url: 'http://127.0.0.1:9', file: FIXTURE, timeoutMs: 500 });
+  assert.equal(file.source, 'file');
+  assert.equal(file.runs.length, 99);
+  const none = await loadBoard({ url: 'http://127.0.0.1:9', file: path.join(dir, 'nope.json'), timeoutMs: 500 });
+  assert.equal(none.available, false);
+  assert.match(none.reason, /isn't running.*no runs file/);
+  const before = await fs.readFile(FIXTURE, 'utf8');
+  await loadBoard({ url: null, file: FIXTURE });
+  assert.equal(await fs.readFile(FIXTURE, 'utf8'), before, 'the runs file is only read');
+});
+
+test('a server with no board says so instead of dealing', async () => {
+  const srv = createServer({ store: await new Store(path.join(dir, 'empty.json')).load(), board: createBoard(async () => ({ available: false, source: null, runs: [], reason: 'No board.' })) });
+  const p = await listen(srv);
+  try {
+    const r = await raw(p, '/api/deal?mode=free');
+    assert.equal(r.status, 503);
+    assert.match(r.json.error, /No Matsumi board/);
+  } finally {
+    await close(srv);
+  }
+});
+
+test('the Matsumi URL must be local', () => {
+  assert.equal(checkMatsumiUrl('http://127.0.0.1:4174/'), 'http://127.0.0.1:4174');
+  assert.equal(checkMatsumiUrl('http://localhost:4174'), 'http://localhost:4174');
+  assert.throws(() => checkMatsumiUrl('http://example.com:4174'));
+  assert.throws(() => checkMatsumiUrl('https://127.0.0.1:4174'));
+  assert.throws(() => checkMatsumiUrl('nope'));
+});
+
+test('Tune bridge: missing lib degrades gracefully; input matches Tune\'s shape', async () => {
+  const missing = await loadTuneLib(path.join(dir, 'nope', 'tune.mjs'));
+  assert.equal(missing.available, false);
+  assert.equal(missing.reason, TUNE_MISSING);
+  const input = tuneInputFor(played);
+  for (const k of ['name', 'units', 'weight', 'frontPct', 'powerHp', 'drivetrain', 'compound', 'piClass', 'aero', 'use']) assert.ok(k in input, k);
+  assert.ok(['none', 'front', 'rear', 'both'].includes(input.aero));
+});
+
+test('Tune bridge against the real Tune maths, when it is installed', async (t) => {
+  const real = await loadTuneLib(process.env.GARAGE_TUNE_LIB ?? DEFAULT_TUNE_LIB);
+  if (!real.available) return t.skip('JS SPEC // TUNE is not installed here');
+  const { tuneSheet } = await import('../lib/tunebridge.mjs');
+  const sheet = tuneSheet(real.lib, played);
+  assert.ok(sheet.sections.length >= 6);
+  for (const s of sheet.sections) for (const row of s.rows) assert.ok(row.label && row.value && !/NaN|undefined/.test(row.value + row.range), `${s.title}: ${row.label}`);
+});
+
+// ---------- remote access over Tailscale ----------
+
+const TAILNET = 'pc.tailnet.ts.net';
+const ME = 'me@example.com';
+const REMOTE = parseRemote({ hosts: [TAILNET], allowedLogins: [ME] });
+
+/** A separate server (own temp store) so these tests can't disturb the shared one. */
+async function startGarage(t, remote) {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-remote-'));
+  const st = await new Store(path.join(d, 'garage.json')).load();
+  const board = createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE }), { ttlMs: 0 });
+  const srv = createServer({ store: st, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY, remote });
+  const p = await listen(srv);
+  t.after(async () => { await close(srv); await fs.rm(d, { recursive: true, force: true }); });
+  return p;
+}
+
+test('remote: loopback still works, and Tailscale headers on it are ignored', async (t) => {
+  const p = await startGarage(t, REMOTE);
+  assert.equal((await raw(p, '/health')).status, 200);
+  assert.equal((await raw(p, '/api/status', { headers: { host: `localhost:${p}`, 'Tailscale-User-Login': 'someone@else.com' } })).status, 200);
+});
+
+test('remote: tailnet host + allowed login gets in; writes still need the app header', async (t) => {
+  const p = await startGarage(t, REMOTE);
+  const R = { host: `${TAILNET}:${p}`, 'Tailscale-User-Login': ME };
+  for (const u of ['/', '/app.js', '/health', '/api/status', '/api/summary']) assert.equal((await raw(p, u, { headers: R })).status, 200, u);
+  assert.equal((await raw(p, '/health', { headers: { ...R, 'Tailscale-User-Login': ME.toUpperCase() } })).status, 200);
+  assert.equal((await raw(p, '/api/nope', { method: 'POST', headers: R, body: {} })).status, 403);
+  assert.equal((await raw(p, '/api/nope', { method: 'POST', headers: { ...R, ...H }, body: {} })).status, 404); // past both guards
+});
+
+test('remote: tailnet host with another login or none gets 403', async (t) => {
+  const p = await startGarage(t, REMOTE);
+  for (const extra of [{ 'Tailscale-User-Login': 'other@example.com' }, {}, { 'Tailscale-User-Login': '' }]) {
+    const r = await raw(p, '/api/status', { headers: { host: `${TAILNET}:${p}`, ...extra } });
+    assert.equal(r.status, 403, JSON.stringify(extra));
+    assert.equal(r.text, 'This app is private.');
+  }
+});
+
+test('remote: wrong port or spoofed login on another host is still 421', async (t) => {
+  const p = await startGarage(t, REMOTE);
+  for (const host of [`${TAILNET}:${p + 1}`, TAILNET, `evil.example:${p}`, `${TAILNET}.evil.example:${p}`]) {
+    assert.equal((await raw(p, '/api/status', { headers: { host, 'Tailscale-User-Login': ME } })).status, 421, host);
+  }
+});
+
+test('remote: missing or invalid remote.json leaves remote off', async (t) => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-remote-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  await fs.writeFile(path.join(d, 'bad.json'), '{ not json');
+  for (const remote of [loadRemote(path.join(d, 'missing.json')), loadRemote(path.join(d, 'bad.json')), undefined]) {
+    assert.equal(remote?.enabled ?? false, false);
+    const p = await startGarage(t, remote);
+    assert.equal((await raw(p, '/health', { headers: { host: `${TAILNET}:${p}`, 'Tailscale-User-Login': ME } })).status, 421);
+    assert.equal((await raw(p, '/health')).status, 200);
+  }
+});
+
+test('remote: "Open in Tune" follows the page host instead of a hard-coded name', async () => {
+  const js = await fs.readFile(path.join(HERE, '..', 'public', 'app.js'), 'utf8');
+  assert.match(js, /const tuneUrl = localAppHref\(/);
+  assert.match(js, /`https:\/\/\$\{location\.hostname\}:\$\{u\.port\}\$\{u\.pathname\}`/);
+  assert.doesNotMatch(js, /ts\.net/);
+});
+
+test('local settings: garage.local.json is optional, relative paths resolve from the app folder', async (t) => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-local-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const none = await loadLocalSettings(path.join(d, 'missing.json'));
+  assert.deepEqual(none.settings, {});
+  assert.equal(none.problem, '');
+
+  await fs.writeFile(path.join(d, 'bad.json'), '{ nope');
+  const bad = await loadLocalSettings(path.join(d, 'bad.json'));
+  assert.deepEqual(bad.settings, {});
+  assert.ok(bad.problem);
+
+  const good = path.join(d, 'good.json');
+  await fs.writeFile(good, `﻿${JSON.stringify({ matsumiRuns: '../js-spec-matsumi/data/runs.json', tuneUrl: ' http://127.0.0.1:4181 ', tuneLib: 42, other: 'x' })}`);
+  const { settings } = await loadLocalSettings(good);
+  assert.deepEqual(Object.keys(settings).sort(), ['matsumiRuns', 'tuneUrl']);
+  assert.equal(settings.matsumiRuns, path.resolve(HERE, '..', '..', 'js-spec-matsumi', 'data', 'runs.json'));
+  assert.equal(settings.tuneUrl, 'http://127.0.0.1:4181');
+});
