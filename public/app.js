@@ -1434,7 +1434,8 @@ async function renderModel(root) {
             m.anchorPairs ? metric('ANCHORED ON REPEATS', `±${m.anchorMae.toFixed(2)}s`, `${m.anchorPairs} pairs of runs of the same car (plain curve: ±${m.anchorCurveMae.toFixed(2)}s). They're different builds of the car, so this is a tough test of anchoring, not the re-spec band.`) : null)))),
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'THE ADJUSTMENTS' }),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table' },
+      // On a phone each row stacks, with the column name above each cell (data-label, see app.css).
+      h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table adj-stack' },
         h('thead', {}, h('tr', {}, ['WHAT', 'EFFECT ON TIME', 'WHY'].map((t) => h('th', { text: t })))),
         h('tbody', {}, [
           ['AWD', '−0.8% (A and below) · −0.6% S1 · −0.3% S2 · 0 R/X', 'Traction out of hairpins on a climb'],
@@ -1446,14 +1447,16 @@ async function renderModel(root) {
           ['JS Spec', '−0.4%', 'Front grip, rear problems: the build you drive best'],
           ['Cap', 'Total held to ±6%', 'So the curve stays the boss'],
           ['Re-spec', 'Only the change between the old and new build', 'Your real time already has the old build\'s nudges in it'],
-        ].map((row) => h('tr', {}, row.map((c, i) => h('td', { class: i === 1 ? 'mono' : '', text: c })))))))),
+        ].map((row) => h('tr', {}, row.map((c, i) => h('td', { class: i === 1 ? 'mono' : '', 'data-label': ['What', 'Effect on time', 'Why'][i], text: c })))))))),
   );
 }
 
 function modelChart(model, curve) {
   const W = 760;
   const H = 420;
-  const M = { l: 58, r: 16, t: 12, b: 42 };
+  // Room for the larger axis labels a phone gets (app.css scales the text up under 560px, where the
+  // chart is drawn at under half size).
+  const M = { l: 72, r: 30, t: 12, b: 54 };
   const pis = model.points.map((p) => p.pi);
   const ts = model.points.map((p) => p.t);
   const x0 = Math.floor((Math.min(...pis) - 20) / 50) * 50;
@@ -1466,14 +1469,15 @@ function modelChart(model, curve) {
   const grid = s('g', { class: 'grid' });
   const axis = s('g', { class: 'axis' });
   const ystep = yMax - yMin > 60 ? 20 : 10;
-  for (let t = yMin; t <= yMax; t += ystep) {
+  // Every other label is "minor": a phone hides those so the bigger text doesn't collide.
+  for (let t = yMin, i = 0; t <= yMax; t += ystep, i++) {
     grid.append(s('line', { x1: M.l, x2: W - M.r, y1: Y(t), y2: Y(t) }));
-    axis.append(s('text', { x: M.l - 8, y: Y(t) + 4, 'text-anchor': 'end' }, formatTime(t * 1000).replace(/\.000$/, '')));
+    axis.append(s('text', { class: i % 2 ? 'minor' : null, x: M.l - 8, y: Y(t), 'text-anchor': 'end', 'dominant-baseline': 'middle' }, formatTime(t * 1000).replace(/\.000$/, '')));
   }
   for (let pi = Math.ceil(x0 / 100) * 100; pi <= x1; pi += 100) {
-    axis.append(s('text', { x: X(Math.min(pi, 999)), y: H - M.b + 18, 'text-anchor': 'middle' }, String(Math.min(pi, 999))));
+    axis.append(s('text', { x: X(Math.min(pi, 999)), y: H - M.b + 8, 'text-anchor': 'middle', 'dominant-baseline': 'hanging' }, String(Math.min(pi, 999))));
   }
-  axis.append(s('text', { class: 'axis-title', x: (M.l + W - M.r) / 2, y: H - 6, 'text-anchor': 'middle' }, 'PI'));
+  axis.append(s('text', { class: 'axis-title', x: (M.l + W - M.r) / 2, y: H - 4, 'text-anchor': 'middle' }, 'PI'));
   const seg = curve.filter((p) => p.pi >= x0);
   const bandPath = `M${seg.map((p) => `${X(p.pi).toFixed(1)},${Y(p.t + p.band).toFixed(1)}`).join('L')}L${seg.slice().reverse().map((p) => `${X(p.pi).toFixed(1)},${Y(p.t - p.band).toFixed(1)}`).join('L')}Z`;
   const line = `M${seg.map((p) => `${X(p.pi).toFixed(1)},${Y(p.t).toFixed(1)}`).join('L')}`;
