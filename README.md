@@ -95,7 +95,7 @@ Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 
 ### Then, in both modes
 
-4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune. Tune can't take prefilled values, so type in the car numbers shown at the top.
+4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune with this car filled in: the link carries `?car=`, the same input object Garage gives Tune's maths, as URI-encoded JSON (kept under 2 KB; a very long name is cut, then optional fields go). A copy of Tune too old to read it just opens empty, so the car numbers are also shown at the top.
 5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate. History records the mode of every draft.
 
 The **Stock specs** page lists every car you've entered (edit or delete), your board cars that still need specs, and the FH6 list: when it was fetched, a search to fix a car's details, and the button to get or update it.
@@ -267,7 +267,7 @@ You can play from your phone over your own tailnet. It's private: only the Tails
 - Anything else, including the tailnet name on the wrong port: **421**, as before.
 - Changes still need the `x-garage: 1` header. The page sends it, so drafting and logging runs from the phone works.
 
-Matsumi and Tune are still reached from the PC over `127.0.0.1`, as before. On the phone, **Open in Tune** goes to `https://<this page's host>:4181/` instead of `127.0.0.1`, so it opens Tune through Tailscale too. The page otherwise only uses relative URLs and a `'self'` Content-Security-Policy. To turn it off: `tailscale serve --https=4185 off`, or delete `remote.json` and restart.
+Matsumi and Tune are still reached from the PC over `127.0.0.1`, as before. On the phone, **Open in Tune** goes to `https://<this page's host>:4181/` instead of `127.0.0.1` (keeping the `?car=` and `#tune`), so it opens Tune through Tailscale too. The page otherwise only uses relative URLs and a `'self'` Content-Security-Policy. To turn it off: `tailscale serve --https=4185 off`, or delete `remote.json` and restart.
 
 ## Security
 
@@ -296,6 +296,7 @@ lib/time.mjs           time parsing/formatting, same as Matsumi's (shared with t
 lib/store.mjs          JSON file store, atomic writes, daily backups
 lib/matsumi.mjs        read the board; the opt-in run logger
 lib/tunebridge.mjs     import Tune's maths and turn a build into Tune's input
+lib/links.mjs          the "Open in Tune" link with ?car=, and the Tailscale host rewrite (shared with the browser)
 lib/remote.mjs         Tailscale remote-access rule (shared by every JS Spec app)
 public/                index.html, app.css, app.js - no framework, no build step
 tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
@@ -312,7 +313,7 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `GET /api/model` | The fitted model, its error and the curve |
 | `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts }` (rechecked on the server) |
 | `GET` / `DELETE /api/drafts/:id` | One draft / bin it (a free draft is deleted; a daily is kept as `binned: true` so it still counts as that day's go, and is left out of everything else) |
-| `GET /api/drafts/:id/tune` | Starting tune from Tune's maths |
+| `GET /api/drafts/:id/tune` | Starting tune from Tune's maths, plus `input` (the car in Tune's shape, for the `?car=` link) |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
 | `POST /api/drafts/:id/matsumi` | Opt-in: log the run to Matsumi |
 | `GET` / `PUT /api/settings` | `{ matsumiLogging, game }` |

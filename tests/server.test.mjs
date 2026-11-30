@@ -14,6 +14,7 @@ import { loadBoard, checkMatsumiUrl, matsumiRunFor } from '../lib/matsumi.mjs';
 import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
 import { resolveOptions, cheapestBuild } from '../lib/garage.mjs';
 import { loadRemote, parseRemote } from '../lib/remote.mjs';
+import { localAppHref, tuneHref, MAX_CAR_PARAM } from '../lib/links.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixtures', 'runs.json');
@@ -111,7 +112,7 @@ test('only the fixed list of files is served, with a strict CSP', async () => {
   assert.equal(home.status, 200);
   assert.match(home.headers['content-security-policy'], /default-src 'self'.*script-src 'self'.*frame-ancestors 'none'/);
   assert.equal(home.headers['x-content-type-options'], 'nosniff');
-  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs']) assert.equal((await raw(port, p)).status, 200, p);
+  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs', '/lib/links.mjs']) assert.equal((await raw(port, p)).status, 200, p);
   for (const p of ['/server.mjs', '/package.json', '/lib/store.mjs', '/lib/model.mjs', '/data/garage.json', '/tests/fixtures/runs.json', '/..%2fserver.mjs', '/public/index.html']) {
     assert.equal((await raw(port, p)).status, 404, p);
   }
@@ -552,9 +553,53 @@ test('remote: missing or invalid remote.json leaves remote off', async (t) => {
 
 test('remote: "Open in Tune" follows the page host instead of a hard-coded name', async () => {
   const js = await fs.readFile(path.join(HERE, '..', 'public', 'app.js'), 'utf8');
-  assert.match(js, /const tuneUrl = localAppHref\(/);
-  assert.match(js, /`https:\/\/\$\{location\.hostname\}:\$\{u\.port\}\$\{u\.pathname\}`/);
+  assert.match(js, /const tuneUrl = localAppHref\(tuneHref\(.*\), location\.hostname\);/);
   assert.doesNotMatch(js, /ts\.net/);
+  // The rewrite itself (lib/links.mjs) keeps the path, the ?car= query and the hash.
+  const href = 'http://127.0.0.1:4181/?car=%7B%22weight%22%3A1400%7D#tune';
+  assert.equal(localAppHref(href, 'my-pc.tailnet.ts.net'), 'https://my-pc.tailnet.ts.net:4181/?car=%7B%22weight%22%3A1400%7D#tune');
+  assert.equal(localAppHref(href, '127.0.0.1'), href, 'on this PC it stays as it is');
+  assert.equal(localAppHref('http://192.168.1.5:4181/', 'my-pc.tailnet.ts.net'), 'http://192.168.1.5:4181/', 'only loopback addresses are rewritten');
+  assert.equal(localAppHref('not a url', 'x'), 'not a url');
+});
+
+test('"Open in Tune" carries the car as ?car=, the same input Tune\'s maths gets', async () => {
+  const draft = { car: { car: '2016 Ford GT350R' }, build: { kg: 1520, frontPct: 54, hp: 610, drivetrain: 'RWD', aspiration: 'na', compound: 'semi', widths: { front: 285, rear: 315 }, piClass: 'S1', aero: 'full' } };
+  const input = tuneInputFor(draft);
+  const href = tuneHref('http://127.0.0.1:4181', input);
+  const m = /^http:\/\/127\.0\.0\.1:4181\/\?car=([^#]+)#tune$/.exec(href);
+  assert.ok(m, href);
+  assert.deepEqual(JSON.parse(decodeURIComponent(m[1])), input);
+  assert.equal(new URL(href).searchParams.get('car'), JSON.stringify(input), 'URLSearchParams reads it back');
+  assert.equal(tuneHref('http://127.0.0.1:4181/', input), href, 'a trailing slash on the Tune URL is fine');
+  assert.equal(tuneHref('http://127.0.0.1:4181', null), 'http://127.0.0.1:4181', 'no car, plain link');
+
+  // Capped: a silly name is cut, then optional fields go; the numbers Tune needs always stay.
+  const long = tuneHref('http://127.0.0.1:4181', { ...input, name: 'x'.repeat(5000), notes: 'é'.repeat(200) });
+  const car = JSON.parse(new URL(long).searchParams.get('car'));
+  assert.ok(encodeURIComponent(JSON.stringify(car)).length <= MAX_CAR_PARAM);
+  assert.equal(car.name, 'x'.repeat(80));
+  const room = Math.floor((MAX_CAR_PARAM - encodeURIComponent(JSON.stringify({ ...input, name: '', notes: '' })).length) / 6) - 5;
+  const huge = tuneHref('http://127.0.0.1:4181', { ...input, name: 'é'.repeat(80), notes: 'é'.repeat(room) });
+  const kept = JSON.parse(new URL(huge).searchParams.get('car'));
+  assert.equal(kept.name, undefined, 'the name goes before the numbers');
+  for (const k of ['weight', 'frontPct', 'powerHp', 'drivetrain', 'piClass', 'compound', 'tyreWidthF', 'tyreWidthR', 'aero', 'units']) assert.equal(kept[k], input[k], k);
+  assert.equal(tuneHref('http://127.0.0.1:4181', { weight: 1, junk: 'x'.repeat(3000) }), 'http://127.0.0.1:4181', 'nothing that fits: plain link');
+
+  // The tune route sends the input, with or without Tune's maths file.
+  const t = await raw(port, `/api/drafts/${played.id}/tune`);
+  assert.deepEqual(t.json.input, t.json.sheet.input);
+  const s2 = await new Store(path.join(dir, 'no-tune.json')).load();
+  await s2.addDraft(structuredClone(played));
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing-tune.mjs')), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const none = await raw(p, `/api/drafts/${played.id}/tune`);
+    assert.equal(none.json.available, false);
+    assert.deepEqual(none.json.input, tuneInputFor(played));
+  } finally {
+    await close(srv);
+  }
 });
 
 test('local settings: garage.local.json is optional, relative paths resolve from the app folder', async (t) => {

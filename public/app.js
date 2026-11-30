@@ -6,6 +6,7 @@ import { formatTime, parseTime } from '/lib/time.mjs';
 import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achievements.mjs';
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
+import { localAppHref, tuneHref } from '/lib/links.mjs';
 
 // ---------- state ----------
 
@@ -1117,22 +1118,6 @@ function tuneInputsLine(d, input) {
   return `${num(i.weight)} kg · ${i.frontPct}% front · ${num(i.powerHp)} hp · ${i.drivetrain} · ${i.piClass} · ${i.compound} tyres ${i.tyreWidthF}/${i.tyreWidthR} · aero ${i.aero}`;
 }
 
-/**
- * A link to another local app (e.g. Tune on http://127.0.0.1:4181). Opened over Tailscale, that
- * address means nothing on the phone, so it becomes the same port on this page's own host, over
- * https (which is how tailscale serve publishes each app).
- */
-function localAppHref(href) {
-  const LOCAL = ['127.0.0.1', 'localhost', '[::1]'];
-  try {
-    const u = new URL(href);
-    if (LOCAL.includes(location.hostname) || !LOCAL.includes(u.hostname) || !u.port) return href;
-    return `https://${location.hostname}:${u.port}${u.pathname}`;
-  } catch {
-    return href;
-  }
-}
-
 async function renderTune(root, d) {
   root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Asking Tune for a starting setup…'));
   let data;
@@ -1141,15 +1126,18 @@ async function renderTune(root, d) {
   } catch (err) {
     data = { available: false, reason: err.message, tuneUrl: state.status?.tune.url };
   }
-  const tuneUrl = localAppHref(data.tuneUrl ?? state.status?.tune.url ?? 'http://127.0.0.1:4181');
+  // Tune opens with this car filled in (?car=, the same input Tune's maths got). Over Tailscale the
+  // link follows this page's host (lib/links.mjs).
+  const input = data.input ?? data.sheet?.input ?? null;
+  const tuneUrl = localAppHref(tuneHref(data.tuneUrl ?? state.status?.tune.url ?? 'http://127.0.0.1:4181', input), location.hostname);
   const openTune = h('a', { class: 'ghost-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('out'), 'Open in Tune');
-  const inputsText = tuneInputsLine(d, data.sheet?.input);
+  const inputsText = tuneInputsLine(d, input);
   const kids = [
     h('div', { class: 'page-head' },
       h('div', {},
         h('div', { class: 'eyebrow', text: 'STARTING TUNE / FROM JS SPEC // TUNE' }),
         h('h2', { text: 'Starting setup, JS Spec style' }),
-        h('p', { text: 'Worked out by Tune\'s own maths for this exact build. Tune can\'t take prefilled values, so "Open in Tune" just opens it: type the car numbers below to save or tweak it there.' })),
+        h('p', { text: 'Worked out by Tune\'s own maths for this exact build. "Open in Tune" opens Tune with this car already filled in, ready to save or tweak. If your copy of Tune is older and opens empty, type in the car numbers below.' })),
       h('div', { class: 'head-actions' }, openTune,
         h('button', { type: 'button', class: 'action-btn', onclick: () => go(`d/${d.id}/run`) }, icon('flag'), d.result ? 'See the result' : 'Go set it for real'))),
     h('div', { class: 'tune-head' },
@@ -1157,7 +1145,7 @@ async function renderTune(root, d) {
       h('button', { type: 'button', class: 'ghost-btn', onclick: async () => toast((await copyText(sheetText(d, data.sheet, inputsText))) ? 'Setup copied.' : 'Couldn\'t copy.') }, icon('copy'), 'Copy setup')),
   ];
   if (!data.available) {
-    kids.push(h('div', { class: 'notice' }, icon('wrench'), h('div', {}, h('strong', { text: data.reason || 'Tune not found; open JS SPEC // TUNE' }), ' ', h('a', { class: 'link-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open JS SPEC // TUNE' }), ' and type the numbers above in by hand.')));
+    kids.push(h('div', { class: 'notice' }, icon('wrench'), h('div', {}, h('strong', { text: data.reason || 'Tune not found; open JS SPEC // TUNE' }), ' ', h('a', { class: 'link-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open JS SPEC // TUNE' }), ' to fill this car in there, or type the numbers above in by hand.')));
   } else {
     kids.push(h('div', { class: 'tune-grid' }, data.sheet.sections.map((sec) => h('section', { class: 'panel tune-card' },
       h('h3', { text: sec.title }),

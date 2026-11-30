@@ -17,7 +17,7 @@ import { scoreRun, streaks, earnedAchievements, summary } from './lib/achievemen
 import { dailySeed, randomSeed, isSeed, isDate, localDate, hashString } from './lib/rng.mjs';
 import { parseTime } from './lib/time.mjs';
 import { loadBoard, logRun, checkMatsumiUrl, DEFAULT_MATSUMI_URL, DEFAULT_MATSUMI_FILE } from './lib/matsumi.mjs';
-import { loadTuneLib, tuneSheet, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
+import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,7 @@ const STATIC = {
   '/lib/time.mjs': ['lib/time.mjs', JS],
   '/lib/achievements.mjs': ['lib/achievements.mjs', JS],
   '/lib/stockspecs.mjs': ['lib/stockspecs.mjs', JS],
+  '/lib/links.mjs': ['lib/links.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
@@ -410,12 +411,15 @@ export function createServer({
       if (parts.length === 4 && parts[3] === 'tune' && method === 'GET') {
         const d = store.get(id);
         if (!d) return send(res, 404, { error: 'That draft no longer exists.' });
+        // `input` is the car in Tune's own shape: the page puts it in the "Open in Tune" link (?car=),
+        // so it's sent even when Tune's maths file isn't here.
+        const input = tuneInputFor(d);
         const t = await getTune();
-        if (!t.available) return send(res, 200, { available: false, reason: t.reason, tuneUrl });
+        if (!t.available) return send(res, 200, { available: false, reason: t.reason, tuneUrl, input });
         try {
-          return send(res, 200, { available: true, sheet: tuneSheet(t.lib, d), tuneUrl });
+          return send(res, 200, { available: true, sheet: tuneSheet(t.lib, d), tuneUrl, input });
         } catch (err) {
-          return send(res, 200, { available: false, reason: `Tune couldn't work this car out: ${err.message}`, tuneUrl });
+          return send(res, 200, { available: false, reason: `Tune couldn't work this car out: ${err.message}`, tuneUrl, input });
         }
       }
 
