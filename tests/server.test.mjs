@@ -137,6 +137,9 @@ test('status and summary', async () => {
   const sum = await raw(port, '/api/summary');
   assert.equal(sum.status, 200);
   for (const k of ['drafts', 'bestBeat', 'streak']) assert.ok(k in sum.json, k);
+  // The hub's Garage widget reads today's dailies from here: { respec: id | null, stock: id | null }.
+  assert.deepEqual(sum.json.dailyPlayed, { respec: null, stock: null });
+  assert.deepEqual(s.json.dailyPlayed, sum.json.dailyPlayed);
 });
 
 test('the model endpoint reports its real-data error', async () => {
@@ -208,6 +211,7 @@ test('full flow: draft, predict, tune, real run, achievements, history', async (
   const again = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: plan.choices } });
   assert.equal(again.status, 409);
   assert.equal((await raw(port, '/api/deal?mode=daily')).json.played, draft.id);
+  assert.deepEqual((await raw(port, '/api/summary')).json.dailyPlayed, { respec: draft.id, stock: null }, 'the hub sees the daily');
   assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: '2099-01-01', car: car.car } })).status, 400);
 
   // Tune bridge (fake Tune lib).
@@ -334,6 +338,7 @@ test('binning a daily gives it up: it still counts, and the daily can\'t be play
     assert.equal(st.dailyPlayed.respec, id);
     assert.equal(st.dailyGivenUp.respec, true);
     assert.equal(st.dailyGivenUp.stock, false);
+    assert.deepEqual((await raw(p, '/api/summary')).json.dailyPlayed, { respec: id, stock: null }, 'the hub still sees it as played');
 
     // Everything else forgets it: history, the draft routes, summary and streaks.
     const hist = (await raw(p, '/api/drafts')).json;

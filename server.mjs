@@ -247,7 +247,8 @@ export function createServer({
       });
     }
     if (parts[1] === 'summary' && parts.length === 2 && method === 'GET') {
-      return send(res, 200, summary(store.drafts));
+      // The hub's Garage widget reads today's dailies from `dailyPlayed` (an id when played, given up counts).
+      return send(res, 200, { ...summary(store.drafts), dailyPlayed: dailyIds(today()) });
     }
 
     // ---- model ----

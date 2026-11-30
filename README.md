@@ -306,7 +306,7 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | Route | |
 |---|---|
 | `GET /health` | `{ ok: true, app: "js-spec-garage" }` |
-| `GET /api/summary` | `{ drafts, bestBeat, streak, ... }` for the hub |
+| `GET /api/summary` | `{ drafts, bestBeat, streak, ..., dailyPlayed: { respec, stock } }` for the hub. `dailyPlayed` holds today's draft id per mode, or `null` when that daily hasn't been played (a given-up daily still counts) |
 | `GET /api/status` | Board, Tune and settings status |
 | `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
