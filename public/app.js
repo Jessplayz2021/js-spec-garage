@@ -305,6 +305,10 @@ async function startDeal(mode, { seed = null, selectKey = null } = {}) {
   state.busy = true;
   try {
     const data = await api(`/api/deal?${dealQuery(mode, seed)}`);
+    if (mode === 'daily' && data.played && data.givenUp) {
+      toast(`You gave up today's ${GAME_LABEL[state.game]} daily. That still counts as your go: there's a new one tomorrow.`);
+      return false;
+    }
     if (mode === 'daily' && data.played) {
       go(`d/${data.played}/${draftById(data.played)?.result ? 'run' : 'predict'}`);
       toast(`You've already drafted today's ${GAME_LABEL[state.game]} daily. Here it is.`);
@@ -408,6 +412,7 @@ function renderLobby(root) {
   const respec = state.game === 'respec';
   const dailyId = st?.dailyPlayed?.[state.game] ?? null;
   const dailyDraft = dailyId ? draftById(dailyId) : null;
+  const dailyGivenUp = !!(dailyId && st?.dailyGivenUp?.[state.game]);
   const pending = state.drafts.filter((d) => !d.result);
   const done = state.drafts.filter((d) => d.result);
   const beatRate = done.length ? `${Math.round((done.filter((d) => d.result.beat).length / done.length) * 100)}%` : '—';
@@ -455,9 +460,10 @@ function renderLobby(root) {
       h('div', { class: 'mode-title', text: prettyDate || 'Today' }),
       h('div', { class: 'mode-sub', text: dailyLine }),
       h('div', { class: 'mode-foot' },
-        dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
+        dailyGivenUp ? h('span', { class: 'tag', text: 'GIVEN UP · BACK TOMORROW' })
+          : dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
         h('kbd', { text: 'D' }),
-        h('span', { class: 'mode-go' }, dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
+        h('span', { class: 'mode-go' }, dailyGivenUp ? 'Played' : dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
     h('button', { type: 'button', class: 'mode-card free', onclick: () => startDeal('free'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('dice')),
       h('div', { class: 'mode-kicker' }, icon('dice'), `FREE ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
@@ -1264,18 +1270,26 @@ function renderRunForm(root, d) {
       h('ul', { class: 'parts' }, d.build.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI` })))),
       h('div', { class: 'result-actions' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Starting tune'),
-        h('button', { type: 'button', class: 'danger-btn', onclick: () => abandon(d) }, icon('trash'), 'Bin this draft')))));
+        h('button', { type: 'button', class: 'danger-btn', onclick: () => abandon(d) }, icon('trash'), d.mode === 'daily' ? 'Give up this daily' : 'Bin this draft')))));
   setTimeout(() => input.focus({ preventScroll: true }), 50);
 }
 
+/** The question before binning. A daily is given up, not wiped: it still uses that day's go. */
+function abandonQuestion(d) {
+  if (d.mode !== 'daily') return `Bin the ${d.car.car} draft? It won't count for anything.`;
+  const which = d.date === state.status?.today ? 'today\'s' : `the ${d.date}`;
+  const game = GAME_LABEL[d.game] ? `${GAME_LABEL[d.game]} ` : '';
+  return `Give up ${which} ${game}daily?\n\nThe ${d.car.car} draft leaves your history and scores nothing, but it still counts as your one go: you can't play ${which} ${game}daily again.`;
+}
+
 async function abandon(d) {
-  if (!window.confirm(`Bin the ${d.car.car} draft? It won't count for anything.`)) return;
+  if (!window.confirm(abandonQuestion(d))) return;
   try {
-    await api(`/api/drafts/${d.id}`, { method: 'DELETE' });
+    const out = await api(`/api/drafts/${d.id}`, { method: 'DELETE' });
     await refreshDrafts();
     await refreshStatus();
     go('play');
-    toast('Draft binned.');
+    toast(out.givenUp ? 'Daily given up. It still counts as your go for that day.' : 'Draft binned.');
   } catch (err) {
     toast(err.message, true);
   }

@@ -305,6 +305,62 @@ test('two daily lock-ins sent at once: only one is saved', async () => {
   }
 });
 
+test('binning a daily gives it up: it still counts, and the daily can\'t be played again', async () => {
+  const s2 = await new Store(path.join(dir, 'daily-bin.json')).load();
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const d = (await raw(p, '/api/deal?mode=daily')).json.deal;
+    const lock = (car) => raw(p, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: cheapestBuild(car, car.target.min, car.target.pi).choices } });
+    const first = await lock(d.hand[0]);
+    assert.equal(first.status, 201, first.text);
+    const id = first.json.draft.id;
+    const beat = first.json.draft.prediction.ms - 1500;
+    assert.equal((await raw(p, `/api/drafts/${id}/result`, { method: 'POST', headers: H, body: { time: (beat / 1000).toFixed(3) } })).status, 200);
+    assert.equal((await raw(p, '/api/summary')).json.streak, 1);
+    assert.equal((await raw(p, '/api/deal?mode=daily')).json.played, id);
+
+    // The repro: bin it, deal again, lock in a different car.
+    const bin = await raw(p, `/api/drafts/${id}`, { method: 'DELETE', headers: H });
+    assert.equal(bin.status, 200, bin.text);
+    assert.equal(bin.json.givenUp, true);
+    const again = await raw(p, '/api/deal?mode=daily');
+    assert.equal(again.json.played, id, 'the given-up daily still counts as played');
+    assert.equal(again.json.givenUp, true);
+    const second = await lock(d.hand[1]);
+    assert.equal(second.status, 409, second.text);
+    assert.match(second.json.error, /already played/);
+    const st = (await raw(p, '/api/status')).json;
+    assert.equal(st.dailyPlayed.respec, id);
+    assert.equal(st.dailyGivenUp.respec, true);
+    assert.equal(st.dailyGivenUp.stock, false);
+
+    // Everything else forgets it: history, the draft routes, summary and streaks.
+    const hist = (await raw(p, '/api/drafts')).json;
+    assert.deepEqual(hist.drafts, []);
+    assert.equal(hist.summary.drafts, 0);
+    assert.equal(hist.summary.streak, 0);
+    assert.equal(hist.summary.bestBeat, null);
+    const sum = (await raw(p, '/api/summary')).json;
+    assert.deepEqual([sum.drafts, sum.finished, sum.streak, sum.bestStreak], [0, 0, 0, 0]);
+    for (const [method, route] of [['GET', ''], ['GET', '/tune'], ['POST', '/result'], ['DELETE', '']]) {
+      assert.equal((await raw(p, `/api/drafts/${id}${route}`, { method, headers: H, body: method === 'POST' ? { time: '2:00.000' } : undefined })).status, 404, `${method} ${route}`);
+    }
+    assert.equal(s2.allDrafts.length, 1, 'kept in the file, marked binned');
+
+    // A free draft is still deleted outright.
+    const f = (await raw(p, '/api/deal?mode=free&seed=31')).json.deal;
+    const fc = f.hand[0];
+    const free = await raw(p, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'free', seed: f.seed, car: fc.car, choices: cheapestBuild(fc, fc.target.min, fc.target.pi).choices } });
+    assert.equal(free.status, 201, free.text);
+    const fbin = await raw(p, `/api/drafts/${free.json.draft.id}`, { method: 'DELETE', headers: H });
+    assert.equal(fbin.json.givenUp, false);
+    assert.equal(s2.allDrafts.length, 1);
+  } finally {
+    await close(srv);
+  }
+});
+
 test('when Matsumi is down, logging says so plainly', async () => {
   const s2 = await new Store(path.join(dir, 'down.json')).load();
   await s2.updateSettings({ matsumiLogging: true });

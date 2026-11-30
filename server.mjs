@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Store } from './lib/store.mjs';
+import { Store, live } from './lib/store.mjs';
 import { boardCars, carKey } from './lib/cars.mjs';
 import { deal, dealRespec, computeBuild, limitsFor, lockProblem } from './lib/garage.mjs';
 import { fitModel, predict, predictRespec, placement, curvePoints, bandAt } from './lib/model.mjs';
@@ -210,9 +210,14 @@ export function createServer({
   }
 
   // Drafts saved before re-spec existed have no game ("classic"); they don't count against either daily.
+  // A binned daily is still in the file (binned: true) and still counts: one go each per day.
   function dailyPlayed(date, game) {
-    return store.drafts.find((d) => d.mode === 'daily' && d.date === date && d.game === game) ?? null;
+    return store.allDrafts.find((d) => d.mode === 'daily' && d.date === date && d.game === game) ?? null;
   }
+  /** Today's dailies, for the page and the hub: { respec: id | null, stock: id | null }. */
+  const dailyIds = (date) => ({ respec: dailyPlayed(date, 'respec')?.id ?? null, stock: dailyPlayed(date, 'stock')?.id ?? null });
+  /** Which of them were given up (binned): { respec: bool, stock: bool }. */
+  const dailyGivenUp = (date) => ({ respec: !!dailyPlayed(date, 'respec')?.binned, stock: !!dailyPlayed(date, 'stock')?.binned });
 
   async function api(req, res, url) {
     const { method } = req;
@@ -234,7 +239,8 @@ export function createServer({
         tune: { available: t.available, reason: t.reason, url: tuneUrl },
         matsumiUrl,
         settings: store.settings,
-        dailyPlayed: { respec: dailyPlayed(d, 'respec')?.id ?? null, stock: dailyPlayed(d, 'stock')?.id ?? null },
+        dailyPlayed: dailyIds(d),
+        dailyGivenUp: dailyGivenUp(d),
         stock: { specs: Object.keys(store.stockSpecs).length, fh6: await fh6Meta(), boardMissing: b.cars.filter((c) => !store.stockSpecs[c.key]).length },
         summary: summary(store.drafts),
         unlocked: store.unlocked,
@@ -259,7 +265,8 @@ export function createServer({
       try {
         if (mode === 'daily') {
           const date = today();
-          return send(res, 200, { deal: await dealFor(b, { mode, game, seed: seedForDaily(date, game), date, opts }), played: dailyPlayed(date, game)?.id ?? null });
+          const played = dailyPlayed(date, game);
+          return send(res, 200, { deal: await dealFor(b, { mode, game, seed: seedForDaily(date, game), date, opts }), played: played?.id ?? null, givenUp: !!played?.binned });
         }
         const given = url.searchParams.get('seed');
         const seed = given === null ? randomSeed() : Number(given);
@@ -392,7 +399,11 @@ export function createServer({
           const d = store.get(id);
           return d ? send(res, 200, { draft: d }) : send(res, 404, { error: 'That draft no longer exists.' });
         }
-        if (method === 'DELETE') return send(res, 200, { draft: await store.removeDraft(id) });
+        if (method === 'DELETE') {
+          // A free draft is deleted; a daily is marked binned and still counts as that day's go.
+          const gone = await store.binDraft(id);
+          return send(res, 200, { draft: gone, givenUp: !!gone.binned });
+        }
       }
 
       if (parts.length === 4 && parts[3] === 'tune' && method === 'GET') {
@@ -415,10 +426,10 @@ export function createServer({
         const out = await store.updateDraft(id, (d, data) => {
           if (d.result) throw fail('That draft already has a real time.', 409);
           const score = scoreRun({ predictedMs: d.prediction.ms, bandMs: d.prediction.bandMs, realMs, js: d.build.js, budgetLeftFrac: (d.budget - d.build.credits) / d.budget });
-          const priorResults = data.drafts.filter((x) => x.result).length;
+          const priorResults = live(data.drafts).filter((x) => x.result).length;
           const at = new Date().toISOString();
           d.result = { at, date: today(), realMs, ...score };
-          const streak = streaks(data.drafts).current;
+          const streak = streaks(live(data.drafts)).current;
           const runs = b.available ? b.runs : [];
           const place = placement(runs, realMs, d.build.piClass);
           d.result.placement = place;

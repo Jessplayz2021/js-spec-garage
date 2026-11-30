@@ -69,7 +69,7 @@ Pick a **mode** in the lobby (`R` / `S`, or click). Garage remembers the last on
 
 Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 
-- **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. Each mode has its own daily, one go each per day.
+- **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. Each mode has its own daily, one go each per day. **Give up this daily** (on the run screen) takes it out of your history and scores nothing, but it still counts as that day's go: the daily can't be dealt again until tomorrow.
 - **Free** is a random seed every time. Re-deal as often as you like.
 
 ### Re-spec
@@ -190,7 +190,7 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
 
 ## Your data
 
-- History, settings, trophies and your stock specs: `data/garage.json`. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
+- History, settings, trophies and your stock specs: `data/garage.json`. A daily you gave up stays in it as `binned: true`, so the day's go is still used; it's left out of History, the summary and streaks. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
 - The FH6 car list, once you've downloaded it: `data/fh6-cars.json` (same atomic write; see [Data sources](#data-sources)).
 - Backups: `data/backups/`. One is taken before the first change each day, and the newest 30 are kept.
 - `data/` is git-ignored. So are screenshots from browser checks, in `.local-screens/`.
@@ -311,7 +311,7 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
 | `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts }` (rechecked on the server) |
-| `GET` / `DELETE /api/drafts/:id` | One draft / bin it |
+| `GET` / `DELETE /api/drafts/:id` | One draft / bin it (a free draft is deleted; a daily is kept as `binned: true` so it still counts as that day's go, and is left out of everything else) |
 | `GET /api/drafts/:id/tune` | Starting tune from Tune's maths |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
 | `POST /api/drafts/:id/matsumi` | Opt-in: log the run to Matsumi |
