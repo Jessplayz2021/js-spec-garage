@@ -1239,10 +1239,21 @@ function renderRunForm(root, d) {
     const ms = parseTime(input.value);
     preview.textContent = ms ? `${formatTime(ms)} → ${formatDelta(ms - d.prediction.ms)} vs the prediction` : 'Type it however: 2:19.990, 2.19.990 or 139.99.';
   });
+  const logBtn = h('button', { type: 'submit', class: 'action-btn big' }, icon('flag'), 'Log it');
+  // One request at a time: a double click (or Enter then a click) must not send the time twice.
+  let sending = false;
+  const busy = (on) => {
+    sending = on;
+    logBtn.disabled = on;
+    input.readOnly = on;
+    if (on) logBtn.setAttribute('aria-busy', 'true'); else logBtn.removeAttribute('aria-busy');
+  };
   const submit = async (e) => {
     e.preventDefault();
+    if (sending) return;
     const ms = parseTime(input.value);
     if (!ms) { shake(input); toast('That doesn\'t look like a time. Try 2:19.990.', true); input.focus(); return; }
+    busy(true);
     try {
       const out = await api(`/api/drafts/${d.id}/result`, { method: 'POST', body: { time: input.value } });
       state.justResult = d.id;
@@ -1251,7 +1262,14 @@ function renderRunForm(root, d) {
       if (out.fresh?.length) toast(`Unlocked: ${out.fresh.map((id) => ACHIEVEMENTS.find((a) => a.id === id)?.title).join(', ')}`);
       render();
     } catch (err) {
+      // Already logged (another tab, or a request that got there first): just show the result.
+      if (err.status === 409) {
+        await refreshDrafts().catch(() => {});
+        if (draftById(d.id)?.result) { await refreshStatus(); render(); return; }
+      }
       toast(err.message, true);
+    } finally {
+      busy(false);
     }
   };
   root.replaceChildren(h('div', { class: 'run-grid' },
@@ -1261,7 +1279,7 @@ function renderRunForm(root, d) {
       h('p', { text: `${d.game === 'respec' ? 'Make those changes to your build in the game' : 'Build it in the game'}, run Matsumi Climb, and type your time. The prediction is ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}.` }),
       h('form', { class: 'time-form', onsubmit: submit },
         input,
-        h('button', { type: 'submit', class: 'action-btn big' }, icon('flag'), 'Log it')),
+        logBtn),
       preview),
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'THE TARGET' }),

@@ -366,6 +366,26 @@ test('binning a daily gives it up: it still counts, and the daily can\'t be play
   }
 });
 
+test('two "Log it" requests at once: one result is saved, the other is a quiet 409', async () => {
+  const s2 = await new Store(path.join(dir, 'log-twice.json')).load();
+  await s2.addDraft({ ...structuredClone(played), id: 'log-twice', mode: 'free', result: null, matsumi: null });
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const out = await Promise.all([1, 2].map(() => raw(p, '/api/drafts/log-twice/result', { method: 'POST', headers: H, body: { time: '2:20.000' } })));
+    assert.deepEqual(out.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(s2.get('log-twice').result.realMs, 140_000);
+  } finally {
+    await close(srv);
+  }
+  // The page sends one request at a time and treats a 409 on a draft that now has a time as done.
+  const js = await fs.readFile(path.join(HERE, '..', 'public', 'app.js'), 'utf8');
+  const form = js.slice(js.indexOf('function renderRunForm'), js.indexOf('function abandonQuestion'));
+  assert.ok(form.includes('if (sending) return;'), 'a second submit while one is out is ignored');
+  assert.ok(form.includes('logBtn.disabled = on;'), 'the button is disabled while sending');
+  assert.match(form, /err\.status === 409[\s\S]*draftById\(d\.id\)\?\.result/);
+});
+
 test('when Matsumi is down, logging says so plainly', async () => {
   const s2 = await new Store(path.join(dir, 'down.json')).load();
   await s2.updateSettings({ matsumiLogging: true });
