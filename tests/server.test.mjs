@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createServer, createBoard, loadLocalSettings } from '../server.mjs';
 import { Store } from '../lib/store.mjs';
-import { loadBoard, checkMatsumiUrl, matsumiRunFor } from '../lib/matsumi.mjs';
+import { loadBoard, checkMatsumiUrl, matsumiRunFor, resolveMatsumiFile, defaultMatsumiFiles, matsumiAppDataFile, LEGACY_MATSUMI_FILE } from '../lib/matsumi.mjs';
 import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
 import { resolveOptions, cheapestBuild } from '../lib/garage.mjs';
 import { loadRemote, parseRemote } from '../lib/remote.mjs';
@@ -52,7 +52,7 @@ function fakeMatsumi() {
     for await (const c of req) chunks.push(c);
     const reply = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.method !== 'GET' && req.headers['x-matsumi'] !== '1') return reply(403, { error: 'Missing app header.' });
-    if (req.url === '/api/runs' && req.method === 'GET') return reply(200, { runs: RUNS.runs, dataFile: 'fake' });
+    if (req.url === '/api/runs' && req.method === 'GET') return reply(200, { runs: RUNS.runs, settings: { leewayMs: 1000 }, dataFile: 'fake' }); // Matsumi 1.1 shape
     if (req.url === '/api/runs' && req.method === 'POST') {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       received.push({ method: req.method, url: req.url, headers: req.headers, body });
@@ -348,6 +348,77 @@ test('loadBoard: API first, then the file, then a plain reason', async () => {
   const before = await fs.readFile(FIXTURE, 'utf8');
   await loadBoard({ url: null, file: FIXTURE });
   assert.equal(await fs.readFile(FIXTURE, 'utf8'), before, 'the runs file is only read');
+});
+
+test('loadBoard ignores keys it does not know: the API settings and the 1.1 file version/settings', async (t) => {
+  const api = await loadBoard({ url: matsumiUrl, file: null });
+  assert.equal(api.source, 'api');
+  assert.equal(api.runs.length, 99);
+  assert.equal(api.settings, undefined, 'Matsumi settings are not passed on');
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-runs11-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const file = path.join(d, 'runs.json');
+  await fs.writeFile(file, JSON.stringify({ version: 1, settings: { leewayMs: 1000 }, runs: RUNS.runs.slice(0, 7), extra: [1] }));
+  const disk = await loadBoard({ url: null, file });
+  assert.equal(disk.source, 'file');
+  assert.equal(disk.runs.length, 7);
+  const none = await loadBoard({ url: 'http://127.0.0.1:9', timeoutMs: 500 });
+  assert.equal(none.available, false, 'no file given means no file fallback');
+});
+
+test('runs file defaults: the Matsumi 1.1 %APPDATA% file, else ~/.config, then the old sibling folder', () => {
+  const appdata = path.join('Z:', 'fake', 'Roaming');
+  const home = path.join('Z:', 'fake', 'home');
+  assert.equal(matsumiAppDataFile({ APPDATA: appdata }, home), path.join(appdata, 'JS Spec Matsumi', 'runs.json'));
+  assert.equal(matsumiAppDataFile({}, home), path.join(home, '.config', 'JS Spec Matsumi', 'runs.json'));
+  assert.equal(matsumiAppDataFile({ APPDATA: '' }, home), path.join(home, '.config', 'JS Spec Matsumi', 'runs.json'), 'an empty APPDATA is unset, as in Matsumi');
+  assert.deepEqual(defaultMatsumiFiles({ APPDATA: appdata }, home), [path.join(appdata, 'JS Spec Matsumi', 'runs.json'), LEGACY_MATSUMI_FILE]);
+  assert.equal(LEGACY_MATSUMI_FILE, path.resolve(HERE, '..', '..', 'js-spec-matsumi', 'data', 'runs.json'));
+});
+
+test('runs file precedence: GARAGE_MATSUMI_RUNS > matsumiRuns > first default on disk, and nothing is written', async (t) => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-paths-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const env = { APPDATA: path.join(d, 'Roaming') };
+  const appFile = matsumiAppDataFile(env);
+  const legacy = path.join(d, 'apps', 'js-spec-matsumi', 'data', 'runs.json');
+  const candidates = [appFile, legacy];
+  const pick = (opts) => resolveMatsumiFile({ env, candidates, ...opts });
+  const listing = async () => (await fs.readdir(d, { recursive: true })).sort();
+
+  // Neither exists: name the %APPDATA% file (where Matsumi 1.1 will create it), create nothing.
+  assert.deepEqual(await pick(), { file: appFile, from: 'default' });
+  assert.deepEqual(await listing(), []);
+
+  // Only the old sibling copy (Matsumi not updated yet): use it.
+  await fs.mkdir(path.dirname(legacy), { recursive: true });
+  await fs.writeFile(legacy, JSON.stringify({ runs: RUNS.runs.slice(0, 3) }));
+  assert.deepEqual(await pick(), { file: legacy, from: 'default' });
+
+  // A directory where the %APPDATA% file should be is not a runs file.
+  await fs.mkdir(appFile, { recursive: true });
+  assert.deepEqual(await pick(), { file: legacy, from: 'default' });
+  await fs.rm(appFile, { recursive: true });
+
+  // Both: the live %APPDATA% file beats the stale sibling copy.
+  await fs.mkdir(path.dirname(appFile), { recursive: true });
+  await fs.writeFile(appFile, JSON.stringify({ version: 1, settings: { leewayMs: 1000 }, runs: RUNS.runs.slice(0, 5) }));
+  assert.deepEqual(await pick(), { file: appFile, from: 'default' });
+  assert.equal((await loadBoard({ url: null, file: (await pick()).file })).runs.length, 5);
+
+  // Explicit settings still win, even over files that exist: env > garage.local.json > defaults.
+  const mine = path.join(d, 'mine.json');
+  const envFile = path.join(d, 'env.json');
+  assert.deepEqual(await pick({ local: { matsumiRuns: mine } }), { file: mine, from: 'local' });
+  assert.deepEqual(await pick({ env: { ...env, GARAGE_MATSUMI_RUNS: envFile }, local: { matsumiRuns: mine } }), { file: envFile, from: 'env' });
+  assert.deepEqual(await pick({ env: { ...env, GARAGE_MATSUMI_RUNS: envFile } }), { file: envFile, from: 'env' });
+
+  // Only looked at: the two runs files are byte-for-byte unchanged and nothing new appeared.
+  const before = await listing();
+  const bytes = [await fs.readFile(appFile, 'utf8'), await fs.readFile(legacy, 'utf8')];
+  for (let i = 0; i < 3; i++) await loadBoard({ url: null, file: (await pick()).file });
+  assert.deepEqual(await listing(), before);
+  assert.deepEqual([await fs.readFile(appFile, 'utf8'), await fs.readFile(legacy, 'utf8')], bytes);
 });
 
 test('a server with no board says so instead of dealing', async () => {

@@ -16,7 +16,7 @@ import { loadFh6, saveFh6, fetchFh6Page, fh6Facets, guessDrivetrain, DEFAULT_FH6
 import { scoreRun, streaks, earnedAchievements, summary } from './lib/achievements.mjs';
 import { dailySeed, randomSeed, isSeed, isDate, localDate, hashString } from './lib/rng.mjs';
 import { parseTime } from './lib/time.mjs';
-import { loadBoard, logRun, checkMatsumiUrl, DEFAULT_MATSUMI_URL, DEFAULT_MATSUMI_FILE } from './lib/matsumi.mjs';
+import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, DEFAULT_MATSUMI_URL } from './lib/matsumi.mjs';
 import { loadTuneLib, tuneSheet, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 
@@ -91,7 +91,7 @@ async function readJson(req, limit) {
 
 /**
  * The Matsumi board, its car sheets and the fitted model, cached for a few seconds.
- * `loader` returns { available, source, runs, reason } (see lib/matsumi.mjs).
+ * `loader` returns { available, source, runs, reason[, file] } (see lib/matsumi.mjs).
  */
 export function createBoard(loader, { ttlMs = 15_000 } = {}) {
   let cached = null;
@@ -104,7 +104,7 @@ export function createBoard(loader, { ttlMs = 15_000 } = {}) {
       at = Date.now();
       const k = JSON.stringify(b.runs ?? []);
       if (cached && k === key && b.available === cached.available) {
-        cached = { ...cached, source: b.source, reason: b.reason };
+        cached = { ...cached, source: b.source, reason: b.reason, file: b.file };
         return cached;
       }
       key = k;
@@ -495,12 +495,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const mine = local.settings;
   const dataFile = process.env.GARAGE_DATA ?? path.join(ROOT, 'data', 'garage.json');
   const matsumiUrl = checkMatsumiUrl(process.env.GARAGE_MATSUMI_URL ?? mine.matsumiUrl ?? DEFAULT_MATSUMI_URL);
-  const matsumiFile = process.env.GARAGE_MATSUMI_RUNS ?? mine.matsumiRuns ?? DEFAULT_MATSUMI_FILE;
   const tuneLib = process.env.GARAGE_TUNE_LIB ?? mine.tuneLib ?? DEFAULT_TUNE_LIB;
   const tuneUrl = process.env.GARAGE_TUNE_URL ?? mine.tuneUrl ?? DEFAULT_TUNE_URL;
   const store = await new Store(dataFile).load();
   const fh6File = process.env.GARAGE_FH6 ?? path.join(path.dirname(path.resolve(dataFile)), 'fh6-cars.json');
-  const board = createBoard(() => loadBoard({ url: matsumiUrl, file: matsumiFile }));
+  // The runs file is picked again on every load, so a %APPDATA% file Matsumi creates later wins
+  // over the old sibling copy without a restart (unless GARAGE_MATSUMI_RUNS or matsumiRuns is set).
+  const board = createBoard(async () => {
+    const { file } = await resolveMatsumiFile({ local: mine });
+    return { ...(await loadBoard({ url: matsumiUrl, file })), file };
+  });
   const first = await board.get();
   const tune = await loadTuneLib(tuneLib);
 
@@ -518,7 +522,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(`  Data file:   ${store.file}  (${store.drafts.length} drafts)`);
     if (Object.keys(mine).length) console.log(`  Local:       ${local.file}`);
     console.log(`  ${remoteBanner(PORT, remote)}`);
-    console.log(`  Matsumi:     ${first.available ? `${first.runs.length} runs from ${first.source === 'api' ? matsumiUrl : matsumiFile} (read-only)` : first.reason}`);
+    console.log(`  Matsumi:     ${first.available ? `${first.runs.length} runs from ${first.source === 'api' ? matsumiUrl : first.file} (read-only)` : first.reason}`);
     if (first.available && first.model) console.log(`  Model:       ${first.model.n} runs, leave-one-out error ±${first.model.metrics.looMae.toFixed(2)}s (mean)`);
     console.log(`  Tune:        ${tune.available ? tune.file : `${tune.reason} (${tuneLib})`}`);
     console.log(`  FH6 list:    ${fh6.available ? `${fh6.count} cars, fetched ${String(fh6.fetchedAt).slice(0, 10)} (${fh6File})` : `${fh6.reason} Run npm run fh6 or use the Stock specs page.`}`);
