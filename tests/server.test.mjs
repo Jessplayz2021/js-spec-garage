@@ -10,10 +10,11 @@ import { fileURLToPath } from 'node:url';
 
 import { createServer, createBoard, loadLocalSettings } from '../server.mjs';
 import { Store } from '../lib/store.mjs';
-import { loadBoard, checkMatsumiUrl, matsumiRunFor } from '../lib/matsumi.mjs';
+import { loadBoard, checkMatsumiUrl, matsumiRunFor, resolveMatsumiFile, defaultMatsumiFiles, matsumiAppDataFile, LEGACY_MATSUMI_FILE } from '../lib/matsumi.mjs';
 import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
 import { resolveOptions, cheapestBuild } from '../lib/garage.mjs';
 import { loadRemote, parseRemote } from '../lib/remote.mjs';
+import { localAppHref, tuneHref, MAX_CAR_PARAM } from '../lib/links.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixtures', 'runs.json');
@@ -52,7 +53,7 @@ function fakeMatsumi() {
     for await (const c of req) chunks.push(c);
     const reply = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.method !== 'GET' && req.headers['x-matsumi'] !== '1') return reply(403, { error: 'Missing app header.' });
-    if (req.url === '/api/runs' && req.method === 'GET') return reply(200, { runs: RUNS.runs, dataFile: 'fake' });
+    if (req.url === '/api/runs' && req.method === 'GET') return reply(200, { runs: RUNS.runs, settings: { leewayMs: 1000 }, dataFile: 'fake' }); // Matsumi 1.1 shape
     if (req.url === '/api/runs' && req.method === 'POST') {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       received.push({ method: req.method, url: req.url, headers: req.headers, body });
@@ -111,7 +112,7 @@ test('only the fixed list of files is served, with a strict CSP', async () => {
   assert.equal(home.status, 200);
   assert.match(home.headers['content-security-policy'], /default-src 'self'.*script-src 'self'.*frame-ancestors 'none'/);
   assert.equal(home.headers['x-content-type-options'], 'nosniff');
-  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs']) assert.equal((await raw(port, p)).status, 200, p);
+  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs', '/lib/links.mjs']) assert.equal((await raw(port, p)).status, 200, p);
   for (const p of ['/server.mjs', '/package.json', '/lib/store.mjs', '/lib/model.mjs', '/data/garage.json', '/tests/fixtures/runs.json', '/..%2fserver.mjs', '/public/index.html']) {
     assert.equal((await raw(port, p)).status, 404, p);
   }
@@ -137,6 +138,9 @@ test('status and summary', async () => {
   const sum = await raw(port, '/api/summary');
   assert.equal(sum.status, 200);
   for (const k of ['drafts', 'bestBeat', 'streak']) assert.ok(k in sum.json, k);
+  // The hub's Garage widget reads today's dailies from here: { respec: id | null, stock: id | null }.
+  assert.deepEqual(sum.json.dailyPlayed, { respec: null, stock: null });
+  assert.deepEqual(s.json.dailyPlayed, sum.json.dailyPlayed);
 });
 
 test('the model endpoint reports its real-data error', async () => {
@@ -208,6 +212,7 @@ test('full flow: draft, predict, tune, real run, achievements, history', async (
   const again = await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: plan.choices } });
   assert.equal(again.status, 409);
   assert.equal((await raw(port, '/api/deal?mode=daily')).json.played, draft.id);
+  assert.deepEqual((await raw(port, '/api/summary')).json.dailyPlayed, { respec: draft.id, stock: null }, 'the hub sees the daily');
   assert.equal((await raw(port, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: '2099-01-01', car: car.car } })).status, 400);
 
   // Tune bridge (fake Tune lib).
@@ -305,6 +310,83 @@ test('two daily lock-ins sent at once: only one is saved', async () => {
   }
 });
 
+test('binning a daily gives it up: it still counts, and the daily can\'t be played again', async () => {
+  const s2 = await new Store(path.join(dir, 'daily-bin.json')).load();
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const d = (await raw(p, '/api/deal?mode=daily')).json.deal;
+    const lock = (car) => raw(p, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'daily', date: d.date, car: car.car, choices: cheapestBuild(car, car.target.min, car.target.pi).choices } });
+    const first = await lock(d.hand[0]);
+    assert.equal(first.status, 201, first.text);
+    const id = first.json.draft.id;
+    const beat = first.json.draft.prediction.ms - 1500;
+    assert.equal((await raw(p, `/api/drafts/${id}/result`, { method: 'POST', headers: H, body: { time: (beat / 1000).toFixed(3) } })).status, 200);
+    assert.equal((await raw(p, '/api/summary')).json.streak, 1);
+    assert.equal((await raw(p, '/api/deal?mode=daily')).json.played, id);
+
+    // The repro: bin it, deal again, lock in a different car.
+    const bin = await raw(p, `/api/drafts/${id}`, { method: 'DELETE', headers: H });
+    assert.equal(bin.status, 200, bin.text);
+    assert.equal(bin.json.givenUp, true);
+    const again = await raw(p, '/api/deal?mode=daily');
+    assert.equal(again.json.played, id, 'the given-up daily still counts as played');
+    assert.equal(again.json.givenUp, true);
+    const second = await lock(d.hand[1]);
+    assert.equal(second.status, 409, second.text);
+    assert.match(second.json.error, /already played/);
+    const st = (await raw(p, '/api/status')).json;
+    assert.equal(st.dailyPlayed.respec, id);
+    assert.equal(st.dailyGivenUp.respec, true);
+    assert.equal(st.dailyGivenUp.stock, false);
+    assert.deepEqual((await raw(p, '/api/summary')).json.dailyPlayed, { respec: id, stock: null }, 'the hub still sees it as played');
+
+    // Everything else forgets it: history, the draft routes, summary and streaks.
+    const hist = (await raw(p, '/api/drafts')).json;
+    assert.deepEqual(hist.drafts, []);
+    assert.equal(hist.summary.drafts, 0);
+    assert.equal(hist.summary.streak, 0);
+    assert.equal(hist.summary.bestBeat, null);
+    const sum = (await raw(p, '/api/summary')).json;
+    assert.deepEqual([sum.drafts, sum.finished, sum.streak, sum.bestStreak], [0, 0, 0, 0]);
+    for (const [method, route] of [['GET', ''], ['GET', '/tune'], ['POST', '/result'], ['DELETE', '']]) {
+      assert.equal((await raw(p, `/api/drafts/${id}${route}`, { method, headers: H, body: method === 'POST' ? { time: '2:00.000' } : undefined })).status, 404, `${method} ${route}`);
+    }
+    assert.equal(s2.allDrafts.length, 1, 'kept in the file, marked binned');
+
+    // A free draft is still deleted outright.
+    const f = (await raw(p, '/api/deal?mode=free&seed=31')).json.deal;
+    const fc = f.hand[0];
+    const free = await raw(p, '/api/drafts', { method: 'POST', headers: H, body: { mode: 'free', seed: f.seed, car: fc.car, choices: cheapestBuild(fc, fc.target.min, fc.target.pi).choices } });
+    assert.equal(free.status, 201, free.text);
+    const fbin = await raw(p, `/api/drafts/${free.json.draft.id}`, { method: 'DELETE', headers: H });
+    assert.equal(fbin.json.givenUp, false);
+    assert.equal(s2.allDrafts.length, 1);
+  } finally {
+    await close(srv);
+  }
+});
+
+test('two "Log it" requests at once: one result is saved, the other is a quiet 409', async () => {
+  const s2 = await new Store(path.join(dir, 'log-twice.json')).load();
+  await s2.addDraft({ ...structuredClone(played), id: 'log-twice', mode: 'free', result: null, matsumi: null });
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const out = await Promise.all([1, 2].map(() => raw(p, '/api/drafts/log-twice/result', { method: 'POST', headers: H, body: { time: '2:20.000' } })));
+    assert.deepEqual(out.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(s2.get('log-twice').result.realMs, 140_000);
+  } finally {
+    await close(srv);
+  }
+  // The page sends one request at a time and treats a 409 on a draft that now has a time as done.
+  const js = await fs.readFile(path.join(HERE, '..', 'public', 'app.js'), 'utf8');
+  const form = js.slice(js.indexOf('function renderRunForm'), js.indexOf('function abandonQuestion'));
+  assert.ok(form.includes('if (sending) return;'), 'a second submit while one is out is ignored');
+  assert.ok(form.includes('logBtn.disabled = on;'), 'the button is disabled while sending');
+  assert.match(form, /err\.status === 409[\s\S]*draftById\(d\.id\)\?\.result/);
+});
+
 test('when Matsumi is down, logging says so plainly', async () => {
   const s2 = await new Store(path.join(dir, 'down.json')).load();
   await s2.updateSettings({ matsumiLogging: true });
@@ -348,6 +430,77 @@ test('loadBoard: API first, then the file, then a plain reason', async () => {
   const before = await fs.readFile(FIXTURE, 'utf8');
   await loadBoard({ url: null, file: FIXTURE });
   assert.equal(await fs.readFile(FIXTURE, 'utf8'), before, 'the runs file is only read');
+});
+
+test('loadBoard ignores keys it does not know: the API settings and the 1.1 file version/settings', async (t) => {
+  const api = await loadBoard({ url: matsumiUrl, file: null });
+  assert.equal(api.source, 'api');
+  assert.equal(api.runs.length, 99);
+  assert.equal(api.settings, undefined, 'Matsumi settings are not passed on');
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-runs11-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const file = path.join(d, 'runs.json');
+  await fs.writeFile(file, JSON.stringify({ version: 1, settings: { leewayMs: 1000 }, runs: RUNS.runs.slice(0, 7), extra: [1] }));
+  const disk = await loadBoard({ url: null, file });
+  assert.equal(disk.source, 'file');
+  assert.equal(disk.runs.length, 7);
+  const none = await loadBoard({ url: 'http://127.0.0.1:9', timeoutMs: 500 });
+  assert.equal(none.available, false, 'no file given means no file fallback');
+});
+
+test('runs file defaults: the Matsumi 1.1 %APPDATA% file, else ~/.config, then the old sibling folder', () => {
+  const appdata = path.join('Z:', 'fake', 'Roaming');
+  const home = path.join('Z:', 'fake', 'home');
+  assert.equal(matsumiAppDataFile({ APPDATA: appdata }, home), path.join(appdata, 'JS Spec Matsumi', 'runs.json'));
+  assert.equal(matsumiAppDataFile({}, home), path.join(home, '.config', 'JS Spec Matsumi', 'runs.json'));
+  assert.equal(matsumiAppDataFile({ APPDATA: '' }, home), path.join(home, '.config', 'JS Spec Matsumi', 'runs.json'), 'an empty APPDATA is unset, as in Matsumi');
+  assert.deepEqual(defaultMatsumiFiles({ APPDATA: appdata }, home), [path.join(appdata, 'JS Spec Matsumi', 'runs.json'), LEGACY_MATSUMI_FILE]);
+  assert.equal(LEGACY_MATSUMI_FILE, path.resolve(HERE, '..', '..', 'js-spec-matsumi', 'data', 'runs.json'));
+});
+
+test('runs file precedence: GARAGE_MATSUMI_RUNS > matsumiRuns > first default on disk, and nothing is written', async (t) => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-paths-'));
+  t.after(() => fs.rm(d, { recursive: true, force: true }));
+  const env = { APPDATA: path.join(d, 'Roaming') };
+  const appFile = matsumiAppDataFile(env);
+  const legacy = path.join(d, 'apps', 'js-spec-matsumi', 'data', 'runs.json');
+  const candidates = [appFile, legacy];
+  const pick = (opts) => resolveMatsumiFile({ env, candidates, ...opts });
+  const listing = async () => (await fs.readdir(d, { recursive: true })).sort();
+
+  // Neither exists: name the %APPDATA% file (where Matsumi 1.1 will create it), create nothing.
+  assert.deepEqual(await pick(), { file: appFile, from: 'default' });
+  assert.deepEqual(await listing(), []);
+
+  // Only the old sibling copy (Matsumi not updated yet): use it.
+  await fs.mkdir(path.dirname(legacy), { recursive: true });
+  await fs.writeFile(legacy, JSON.stringify({ runs: RUNS.runs.slice(0, 3) }));
+  assert.deepEqual(await pick(), { file: legacy, from: 'default' });
+
+  // A directory where the %APPDATA% file should be is not a runs file.
+  await fs.mkdir(appFile, { recursive: true });
+  assert.deepEqual(await pick(), { file: legacy, from: 'default' });
+  await fs.rm(appFile, { recursive: true });
+
+  // Both: the live %APPDATA% file beats the stale sibling copy.
+  await fs.mkdir(path.dirname(appFile), { recursive: true });
+  await fs.writeFile(appFile, JSON.stringify({ version: 1, settings: { leewayMs: 1000 }, runs: RUNS.runs.slice(0, 5) }));
+  assert.deepEqual(await pick(), { file: appFile, from: 'default' });
+  assert.equal((await loadBoard({ url: null, file: (await pick()).file })).runs.length, 5);
+
+  // Explicit settings still win, even over files that exist: env > garage.local.json > defaults.
+  const mine = path.join(d, 'mine.json');
+  const envFile = path.join(d, 'env.json');
+  assert.deepEqual(await pick({ local: { matsumiRuns: mine } }), { file: mine, from: 'local' });
+  assert.deepEqual(await pick({ env: { ...env, GARAGE_MATSUMI_RUNS: envFile }, local: { matsumiRuns: mine } }), { file: envFile, from: 'env' });
+  assert.deepEqual(await pick({ env: { ...env, GARAGE_MATSUMI_RUNS: envFile } }), { file: envFile, from: 'env' });
+
+  // Only looked at: the two runs files are byte-for-byte unchanged and nothing new appeared.
+  const before = await listing();
+  const bytes = [await fs.readFile(appFile, 'utf8'), await fs.readFile(legacy, 'utf8')];
+  for (let i = 0; i < 3; i++) await loadBoard({ url: null, file: (await pick()).file });
+  assert.deepEqual(await listing(), before);
+  assert.deepEqual([await fs.readFile(appFile, 'utf8'), await fs.readFile(legacy, 'utf8')], bytes);
 });
 
 test('a server with no board says so instead of dealing', async () => {
@@ -471,9 +624,53 @@ test('remote: missing or invalid remote.json leaves remote off', async (t) => {
 
 test('remote: "Open in Tune" follows the page host instead of a hard-coded name', async () => {
   const js = await fs.readFile(path.join(HERE, '..', 'public', 'app.js'), 'utf8');
-  assert.match(js, /const tuneUrl = localAppHref\(/);
-  assert.match(js, /`https:\/\/\$\{location\.hostname\}:\$\{u\.port\}\$\{u\.pathname\}`/);
+  assert.match(js, /const tuneUrl = localAppHref\(tuneHref\(.*\), location\.hostname\);/);
   assert.doesNotMatch(js, /ts\.net/);
+  // The rewrite itself (lib/links.mjs) keeps the path, the ?car= query and the hash.
+  const href = 'http://127.0.0.1:4181/?car=%7B%22weight%22%3A1400%7D#tune';
+  assert.equal(localAppHref(href, 'my-pc.tailnet.ts.net'), 'https://my-pc.tailnet.ts.net:4181/?car=%7B%22weight%22%3A1400%7D#tune');
+  assert.equal(localAppHref(href, '127.0.0.1'), href, 'on this PC it stays as it is');
+  assert.equal(localAppHref('http://192.168.1.5:4181/', 'my-pc.tailnet.ts.net'), 'http://192.168.1.5:4181/', 'only loopback addresses are rewritten');
+  assert.equal(localAppHref('not a url', 'x'), 'not a url');
+});
+
+test('"Open in Tune" carries the car as ?car=, the same input Tune\'s maths gets', async () => {
+  const draft = { car: { car: '2016 Ford GT350R' }, build: { kg: 1520, frontPct: 54, hp: 610, drivetrain: 'RWD', aspiration: 'na', compound: 'semi', widths: { front: 285, rear: 315 }, piClass: 'S1', aero: 'full' } };
+  const input = tuneInputFor(draft);
+  const href = tuneHref('http://127.0.0.1:4181', input);
+  const m = /^http:\/\/127\.0\.0\.1:4181\/\?car=([^#]+)#tune$/.exec(href);
+  assert.ok(m, href);
+  assert.deepEqual(JSON.parse(decodeURIComponent(m[1])), input);
+  assert.equal(new URL(href).searchParams.get('car'), JSON.stringify(input), 'URLSearchParams reads it back');
+  assert.equal(tuneHref('http://127.0.0.1:4181/', input), href, 'a trailing slash on the Tune URL is fine');
+  assert.equal(tuneHref('http://127.0.0.1:4181', null), 'http://127.0.0.1:4181', 'no car, plain link');
+
+  // Capped: a silly name is cut, then optional fields go; the numbers Tune needs always stay.
+  const long = tuneHref('http://127.0.0.1:4181', { ...input, name: 'x'.repeat(5000), notes: 'é'.repeat(200) });
+  const car = JSON.parse(new URL(long).searchParams.get('car'));
+  assert.ok(encodeURIComponent(JSON.stringify(car)).length <= MAX_CAR_PARAM);
+  assert.equal(car.name, 'x'.repeat(80));
+  const room = Math.floor((MAX_CAR_PARAM - encodeURIComponent(JSON.stringify({ ...input, name: '', notes: '' })).length) / 6) - 5;
+  const huge = tuneHref('http://127.0.0.1:4181', { ...input, name: 'é'.repeat(80), notes: 'é'.repeat(room) });
+  const kept = JSON.parse(new URL(huge).searchParams.get('car'));
+  assert.equal(kept.name, undefined, 'the name goes before the numbers');
+  for (const k of ['weight', 'frontPct', 'powerHp', 'drivetrain', 'piClass', 'compound', 'tyreWidthF', 'tyreWidthR', 'aero', 'units']) assert.equal(kept[k], input[k], k);
+  assert.equal(tuneHref('http://127.0.0.1:4181', { weight: 1, junk: 'x'.repeat(3000) }), 'http://127.0.0.1:4181', 'nothing that fits: plain link');
+
+  // The tune route sends the input, with or without Tune's maths file.
+  const t = await raw(port, `/api/drafts/${played.id}/tune`);
+  assert.deepEqual(t.json.input, t.json.sheet.input);
+  const s2 = await new Store(path.join(dir, 'no-tune.json')).load();
+  await s2.addDraft(structuredClone(played));
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing-tune.mjs')), matsumiUrl, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    const none = await raw(p, `/api/drafts/${played.id}/tune`);
+    assert.equal(none.json.available, false);
+    assert.deepEqual(none.json.input, tuneInputFor(played));
+  } finally {
+    await close(srv);
+  }
 });
 
 test('local settings: garage.local.json is optional, relative paths resolve from the app folder', async (t) => {

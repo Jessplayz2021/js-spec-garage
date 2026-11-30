@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Store } from './lib/store.mjs';
+import { Store, live } from './lib/store.mjs';
 import { boardCars, carKey } from './lib/cars.mjs';
 import { deal, dealRespec, computeBuild, limitsFor, lockProblem } from './lib/garage.mjs';
 import { fitModel, predict, predictRespec, placement, curvePoints, bandAt } from './lib/model.mjs';
@@ -16,8 +16,8 @@ import { loadFh6, saveFh6, fetchFh6Page, fh6Facets, guessDrivetrain, DEFAULT_FH6
 import { scoreRun, streaks, earnedAchievements, summary } from './lib/achievements.mjs';
 import { dailySeed, randomSeed, isSeed, isDate, localDate, hashString } from './lib/rng.mjs';
 import { parseTime } from './lib/time.mjs';
-import { loadBoard, logRun, checkMatsumiUrl, DEFAULT_MATSUMI_URL, DEFAULT_MATSUMI_FILE } from './lib/matsumi.mjs';
-import { loadTuneLib, tuneSheet, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
+import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, DEFAULT_MATSUMI_URL } from './lib/matsumi.mjs';
+import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,7 @@ const STATIC = {
   '/lib/time.mjs': ['lib/time.mjs', JS],
   '/lib/achievements.mjs': ['lib/achievements.mjs', JS],
   '/lib/stockspecs.mjs': ['lib/stockspecs.mjs', JS],
+  '/lib/links.mjs': ['lib/links.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
@@ -91,7 +92,7 @@ async function readJson(req, limit) {
 
 /**
  * The Matsumi board, its car sheets and the fitted model, cached for a few seconds.
- * `loader` returns { available, source, runs, reason } (see lib/matsumi.mjs).
+ * `loader` returns { available, source, runs, reason[, file] } (see lib/matsumi.mjs).
  */
 export function createBoard(loader, { ttlMs = 15_000 } = {}) {
   let cached = null;
@@ -104,7 +105,7 @@ export function createBoard(loader, { ttlMs = 15_000 } = {}) {
       at = Date.now();
       const k = JSON.stringify(b.runs ?? []);
       if (cached && k === key && b.available === cached.available) {
-        cached = { ...cached, source: b.source, reason: b.reason };
+        cached = { ...cached, source: b.source, reason: b.reason, file: b.file };
         return cached;
       }
       key = k;
@@ -210,9 +211,14 @@ export function createServer({
   }
 
   // Drafts saved before re-spec existed have no game ("classic"); they don't count against either daily.
+  // A binned daily is still in the file (binned: true) and still counts: one go each per day.
   function dailyPlayed(date, game) {
-    return store.drafts.find((d) => d.mode === 'daily' && d.date === date && d.game === game) ?? null;
+    return store.allDrafts.find((d) => d.mode === 'daily' && d.date === date && d.game === game) ?? null;
   }
+  /** Today's dailies, for the page and the hub: { respec: id | null, stock: id | null }. */
+  const dailyIds = (date) => ({ respec: dailyPlayed(date, 'respec')?.id ?? null, stock: dailyPlayed(date, 'stock')?.id ?? null });
+  /** Which of them were given up (binned): { respec: bool, stock: bool }. */
+  const dailyGivenUp = (date) => ({ respec: !!dailyPlayed(date, 'respec')?.binned, stock: !!dailyPlayed(date, 'stock')?.binned });
 
   async function api(req, res, url) {
     const { method } = req;
@@ -234,14 +240,16 @@ export function createServer({
         tune: { available: t.available, reason: t.reason, url: tuneUrl },
         matsumiUrl,
         settings: store.settings,
-        dailyPlayed: { respec: dailyPlayed(d, 'respec')?.id ?? null, stock: dailyPlayed(d, 'stock')?.id ?? null },
+        dailyPlayed: dailyIds(d),
+        dailyGivenUp: dailyGivenUp(d),
         stock: { specs: Object.keys(store.stockSpecs).length, fh6: await fh6Meta(), boardMissing: b.cars.filter((c) => !store.stockSpecs[c.key]).length },
         summary: summary(store.drafts),
         unlocked: store.unlocked,
       });
     }
     if (parts[1] === 'summary' && parts.length === 2 && method === 'GET') {
-      return send(res, 200, summary(store.drafts));
+      // The hub's Garage widget reads today's dailies from `dailyPlayed` (an id when played, given up counts).
+      return send(res, 200, { ...summary(store.drafts), dailyPlayed: dailyIds(today()) });
     }
 
     // ---- model ----
@@ -259,7 +267,8 @@ export function createServer({
       try {
         if (mode === 'daily') {
           const date = today();
-          return send(res, 200, { deal: await dealFor(b, { mode, game, seed: seedForDaily(date, game), date, opts }), played: dailyPlayed(date, game)?.id ?? null });
+          const played = dailyPlayed(date, game);
+          return send(res, 200, { deal: await dealFor(b, { mode, game, seed: seedForDaily(date, game), date, opts }), played: played?.id ?? null, givenUp: !!played?.binned });
         }
         const given = url.searchParams.get('seed');
         const seed = given === null ? randomSeed() : Number(given);
@@ -392,18 +401,25 @@ export function createServer({
           const d = store.get(id);
           return d ? send(res, 200, { draft: d }) : send(res, 404, { error: 'That draft no longer exists.' });
         }
-        if (method === 'DELETE') return send(res, 200, { draft: await store.removeDraft(id) });
+        if (method === 'DELETE') {
+          // A free draft is deleted; a daily is marked binned and still counts as that day's go.
+          const gone = await store.binDraft(id);
+          return send(res, 200, { draft: gone, givenUp: !!gone.binned });
+        }
       }
 
       if (parts.length === 4 && parts[3] === 'tune' && method === 'GET') {
         const d = store.get(id);
         if (!d) return send(res, 404, { error: 'That draft no longer exists.' });
+        // `input` is the car in Tune's own shape: the page puts it in the "Open in Tune" link (?car=),
+        // so it's sent even when Tune's maths file isn't here.
+        const input = tuneInputFor(d);
         const t = await getTune();
-        if (!t.available) return send(res, 200, { available: false, reason: t.reason, tuneUrl });
+        if (!t.available) return send(res, 200, { available: false, reason: t.reason, tuneUrl, input });
         try {
-          return send(res, 200, { available: true, sheet: tuneSheet(t.lib, d), tuneUrl });
+          return send(res, 200, { available: true, sheet: tuneSheet(t.lib, d), tuneUrl, input });
         } catch (err) {
-          return send(res, 200, { available: false, reason: `Tune couldn't work this car out: ${err.message}`, tuneUrl });
+          return send(res, 200, { available: false, reason: `Tune couldn't work this car out: ${err.message}`, tuneUrl, input });
         }
       }
 
@@ -415,10 +431,10 @@ export function createServer({
         const out = await store.updateDraft(id, (d, data) => {
           if (d.result) throw fail('That draft already has a real time.', 409);
           const score = scoreRun({ predictedMs: d.prediction.ms, bandMs: d.prediction.bandMs, realMs, js: d.build.js, budgetLeftFrac: (d.budget - d.build.credits) / d.budget });
-          const priorResults = data.drafts.filter((x) => x.result).length;
+          const priorResults = live(data.drafts).filter((x) => x.result).length;
           const at = new Date().toISOString();
           d.result = { at, date: today(), realMs, ...score };
-          const streak = streaks(data.drafts).current;
+          const streak = streaks(live(data.drafts)).current;
           const runs = b.available ? b.runs : [];
           const place = placement(runs, realMs, d.build.piClass);
           d.result.placement = place;
@@ -495,12 +511,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const mine = local.settings;
   const dataFile = process.env.GARAGE_DATA ?? path.join(ROOT, 'data', 'garage.json');
   const matsumiUrl = checkMatsumiUrl(process.env.GARAGE_MATSUMI_URL ?? mine.matsumiUrl ?? DEFAULT_MATSUMI_URL);
-  const matsumiFile = process.env.GARAGE_MATSUMI_RUNS ?? mine.matsumiRuns ?? DEFAULT_MATSUMI_FILE;
   const tuneLib = process.env.GARAGE_TUNE_LIB ?? mine.tuneLib ?? DEFAULT_TUNE_LIB;
   const tuneUrl = process.env.GARAGE_TUNE_URL ?? mine.tuneUrl ?? DEFAULT_TUNE_URL;
   const store = await new Store(dataFile).load();
   const fh6File = process.env.GARAGE_FH6 ?? path.join(path.dirname(path.resolve(dataFile)), 'fh6-cars.json');
-  const board = createBoard(() => loadBoard({ url: matsumiUrl, file: matsumiFile }));
+  // The runs file is picked again on every load, so a %APPDATA% file Matsumi creates later wins
+  // over the old sibling copy without a restart (unless GARAGE_MATSUMI_RUNS or matsumiRuns is set).
+  const board = createBoard(async () => {
+    const { file } = await resolveMatsumiFile({ local: mine });
+    return { ...(await loadBoard({ url: matsumiUrl, file })), file };
+  });
   const first = await board.get();
   const tune = await loadTuneLib(tuneLib);
 
@@ -518,7 +538,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(`  Data file:   ${store.file}  (${store.drafts.length} drafts)`);
     if (Object.keys(mine).length) console.log(`  Local:       ${local.file}`);
     console.log(`  ${remoteBanner(PORT, remote)}`);
-    console.log(`  Matsumi:     ${first.available ? `${first.runs.length} runs from ${first.source === 'api' ? matsumiUrl : matsumiFile} (read-only)` : first.reason}`);
+    console.log(`  Matsumi:     ${first.available ? `${first.runs.length} runs from ${first.source === 'api' ? matsumiUrl : first.file} (read-only)` : first.reason}`);
     if (first.available && first.model) console.log(`  Model:       ${first.model.n} runs, leave-one-out error ±${first.model.metrics.looMae.toFixed(2)}s (mean)`);
     console.log(`  Tune:        ${tune.available ? tune.file : `${tune.reason} (${tuneLib})`}`);
     console.log(`  FH6 list:    ${fh6.available ? `${fh6.count} cars, fetched ${String(fh6.fetchedAt).slice(0, 10)} (${fh6File})` : `${fh6.reason} Run npm run fh6 or use the Stock specs page.`}`);

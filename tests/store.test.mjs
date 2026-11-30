@@ -79,3 +79,28 @@ test('a daily backup is taken before the first change of the day', async () => {
   assert.equal(backups.length, 1);
   assert.match(backups[0], /^garage-\d{4}-\d{2}-\d{2}\.json$/);
 });
+
+test('binning: a free draft is deleted, a daily is kept as binned and hidden from drafts', async () => {
+  const dir = await tmpDir();
+  const file = path.join(dir, 'garage.json');
+  // A file from before `binned` existed loads as it is: nothing in it is binned.
+  await fs.writeFile(file, JSON.stringify({ version: 1, drafts: [{ id: 'old', mode: 'daily', game: 'respec', date: '2026-11-01' }, { id: 'f', mode: 'free', game: 'respec', date: '2026-11-01' }, { id: 'd', mode: 'daily', game: 'stock', date: '2026-11-02' }] }));
+  const store = await new Store(file).load();
+  assert.deepEqual(store.drafts.map((d) => d.id), ['old', 'f', 'd']);
+
+  assert.equal((await store.binDraft('f')).id, 'f');
+  const gone = await store.binDraft('d');
+  assert.equal(gone.binned, true);
+  assert.match(gone.binnedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(store.drafts.map((d) => d.id), ['old'], 'binned and deleted drafts are both out of the list');
+  assert.deepEqual(store.allDrafts.map((d) => [d.id, !!d.binned]), [['old', false], ['d', true]], 'the binned daily keeps its place');
+  assert.equal(store.get('d'), null);
+  await assert.rejects(store.updateDraft('d', () => {}), /no longer exists/);
+  await assert.rejects(store.binDraft('d'), /no longer exists/);
+  await assert.rejects(store.binDraft('f'), /no longer exists/);
+
+  const onDisk = JSON.parse(await fs.readFile(file, 'utf8')).drafts.find((d) => d.id === 'd');
+  assert.deepEqual([onDisk.binned, onDisk.mode, onDisk.date, onDisk.game], [true, 'daily', '2026-11-02', 'stock']);
+  const again = await new Store(file).load();
+  assert.deepEqual(again.drafts.map((d) => d.id), ['old']);
+});

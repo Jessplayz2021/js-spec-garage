@@ -41,16 +41,21 @@ The screenshots use the test fixture board (`tests/fixtures/runs.json`, with a f
 
 From a terminal: `npm start` (or `npm run dev` to auto-restart when you edit server code). `npm test` runs the test suite.
 
-It reads your board from Matsumi (http://127.0.0.1:4174) if it's running. If it isn't, it reads Matsumi's `data/runs.json` straight off disk, read-only. Tune doesn't need to be running: Garage borrows its maths file directly. By default both are looked for in folders next to this one:
+It reads your board from Matsumi (http://127.0.0.1:4174) if it's running. If it isn't, it reads Matsumi's `runs.json` straight off disk, read-only. It uses the first of these that exists:
+
+1. `%APPDATA%\JS Spec Matsumi\runs.json`, where Matsumi 1.1 and later keep your board (`~/.config/JS Spec Matsumi/runs.json` if `APPDATA` isn't set, as in Matsumi).
+2. `js-spec-matsumi\data\runs.json` in a folder next to this one, where older Matsumi kept it. Matsumi 1.1 copies that file to `%APPDATA%` once and leaves the old one behind, so it goes stale; Garage only falls back to it when there's no `%APPDATA%` file.
+
+The choice is made again each time the board is reloaded, so a `%APPDATA%` file that appears later is picked up without a restart. Tune doesn't need to be running: Garage borrows its maths file directly from a folder next to this one:
 
 ```text
 your-apps/
   js-spec-garage/     this app
-  js-spec-matsumi/    its data/runs.json is read when Matsumi isn't running
+  js-spec-matsumi/    data/runs.json is the fallback for Matsumi before 1.1
   js-spec-tune/       its lib/tune.mjs supplies the starting tune
 ```
 
-If yours live somewhere else, see [Configuration](#configuration). Without a board, Garage still opens and tells you it has no runs to deal from.
+If yours live somewhere else, or you want a particular runs file, see [Configuration](#configuration). Without a board, Garage still opens and tells you it has no runs to deal from.
 
 **Try it without Matsumi** by pointing it at the test board, with a throwaway data file (Windows `cmd`):
 
@@ -69,7 +74,7 @@ Pick a **mode** in the lobby (`R` / `S`, or click). Garage remembers the last on
 
 Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 
-- **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. Each mode has its own daily, one go each per day.
+- **Daily** is seeded from the date, so everyone with the same board gets the same deal that day. Each mode has its own daily, one go each per day. **Give up this daily** (on the run screen) takes it out of your history and scores nothing, but it still counts as that day's go: the daily can't be dealt again until tomorrow.
 - **Free** is a random seed every time. Re-deal as often as you like.
 
 ### Re-spec
@@ -95,7 +100,7 @@ Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 
 ### Then, in both modes
 
-4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune. Tune can't take prefilled values, so type in the car numbers shown at the top.
+4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune with this car filled in: the link carries `?car=`, the same input object Garage gives Tune's maths, as URI-encoded JSON (kept under 2 KB; a very long name is cut, then optional fields go). A copy of Tune too old to read it just opens empty, so the car numbers are also shown at the top.
 5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate. History records the mode of every draft.
 
 The **Stock specs** page lists every car you've entered (edit or delete), your board cars that still need specs, and the FH6 list: when it was fetched, a search to fix a car's details, and the button to get or update it.
@@ -190,12 +195,12 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
 
 ## Your data
 
-- History, settings, trophies and your stock specs: `data/garage.json`. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
+- History, settings, trophies and your stock specs: `data/garage.json`. A daily you gave up stays in it as `binned: true`, so the day's go is still used; it's left out of History, the summary and streaks. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
 - The FH6 car list, once you've downloaded it: `data/fh6-cars.json` (same atomic write; see [Data sources](#data-sources)).
 - Backups: `data/backups/`. One is taken before the first change each day, and the newest 30 are kept.
 - `data/` is git-ignored. So are screenshots from browser checks, in `.local-screens/`.
-- **Matsumi is read-only** to Garage. Garage reads the board from Matsumi's `GET /api/runs`, or from its `runs.json` when Matsumi is down, and never writes that file.
-- **Matsumi logging** is **off by default**. Turn it on in Settings and each finished draft gets an **"Also log this run to Matsumi"** button. Nothing is sent until you click it for that run, and each run can only be sent once. It POSTs to Matsumi's own `POST /api/runs` with Matsumi's `x-matsumi: 1` header and the body `{ car, pi, time, class, drivetrain, status: "JS Garage draft", notes, date }`. If Matsumi isn't running, it tells you so.
+- **Matsumi is read-only** to Garage. Garage reads the board from Matsumi's `GET /api/runs`, or from its `runs.json` when Matsumi is down (see [Run it](#run-it) for where it looks), and never writes or creates that file. It uses only the `runs` list; anything else in the reply or the file (such as Matsumi's `settings`) is ignored.
+- **Matsumi logging** is **off by default**. Turn it on in Settings and each finished draft gets an **"Also log this run to Matsumi"** button. Nothing is sent until you click it for that run, and each run can only be sent once. It POSTs to Matsumi's own `POST /api/runs` with Matsumi's `x-matsumi: 1` header and the body `{ car, pi, time, class, drivetrain, status: "JS Garage draft", notes, date }` (the status gains " / re-spec" and " / JS Spec" when they apply). If Matsumi isn't running, it tells you so.
 - Your unfinished deal is kept in the browser between reloads. That's a convenience only.
 - The test fixture is a snapshot of a real board with only car, class, PI, time and drivetrain. Notes and statuses are left out on purpose.
 - Re-spec cards show a run's **status** label from your board. Run **notes** are never shown, stored in a draft or sent anywhere (Garage only reads them to spot a drivetrain, as before).
@@ -217,12 +222,13 @@ Your own paths go in **`garage.local.json`** next to `server.mjs`. It's git-igno
 
 ```json
 {
-  "matsumiRuns": "../js-spec-matsumi/data/runs.json",
   "tuneLib": "../js-spec-tune/lib/tune.mjs",
   "matsumiUrl": "http://127.0.0.1:4174",
   "tuneUrl": "http://127.0.0.1:4181"
 }
 ```
+
+The example holds the defaults. It leaves out `matsumiRuns` on purpose: Garage already finds Matsumi's runs file (see [Run it](#run-it)), and a fixed path there would stop that. Only add it to read one particular file, for example `"matsumiRuns": "D:/Backups/JS Spec Matsumi/runs.json"`. `%APPDATA%` isn't expanded inside the file, so write the full path.
 
 Relative paths are relative to this folder. Restart Garage after editing. Environment variables win over the file, and the file wins over the defaults:
 
@@ -232,7 +238,7 @@ Relative paths are relative to this folder. Restart Garage after editing. Enviro
 | `GARAGE_DATA` | | `data/garage.json` | Where history, settings, trophies and stock specs live |
 | `GARAGE_FH6` | | `fh6-cars.json` next to the data file | Where the downloaded FH6 car list is kept |
 | `GARAGE_MATSUMI_URL` | `matsumiUrl` | `http://127.0.0.1:4174` | Matsumi's address (must be local) |
-| `GARAGE_MATSUMI_RUNS` | `matsumiRuns` | `../js-spec-matsumi/data/runs.json` | Matsumi's runs file, read when Matsumi is down (never written) |
+| `GARAGE_MATSUMI_RUNS` | `matsumiRuns` | `%APPDATA%\JS Spec Matsumi\runs.json` if it exists, else `../js-spec-matsumi/data/runs.json` | Matsumi's runs file, read when Matsumi is down (never written) |
 | `GARAGE_TUNE_LIB` | `tuneLib` | `../js-spec-tune/lib/tune.mjs` | Tune's maths file. If it's missing, the tune step says "Tune not found; open JS SPEC // TUNE" |
 | `GARAGE_TUNE_URL` | `tuneUrl` | `http://127.0.0.1:4181` | Where "Open in Tune" goes |
 | `GARAGE_LOCAL` | | `garage.local.json` | Where the local settings file is |
@@ -267,7 +273,7 @@ You can play from your phone over your own tailnet. It's private: only the Tails
 - Anything else, including the tailnet name on the wrong port: **421**, as before.
 - Changes still need the `x-garage: 1` header. The page sends it, so drafting and logging runs from the phone works.
 
-Matsumi and Tune are still reached from the PC over `127.0.0.1`, as before. On the phone, **Open in Tune** goes to `https://<this page's host>:4181/` instead of `127.0.0.1`, so it opens Tune through Tailscale too. The page otherwise only uses relative URLs and a `'self'` Content-Security-Policy. To turn it off: `tailscale serve --https=4185 off`, or delete `remote.json` and restart.
+Matsumi and Tune are still reached from the PC over `127.0.0.1`, as before. On the phone, **Open in Tune** goes to `https://<this page's host>:4181/` instead of `127.0.0.1` (keeping the `?car=` and `#tune`), so it opens Tune through Tailscale too. The page otherwise only uses relative URLs and a `'self'` Content-Security-Policy. To turn it off: `tailscale serve --https=4185 off`, or delete `remote.json` and restart.
 
 ## Security
 
@@ -296,6 +302,7 @@ lib/time.mjs           time parsing/formatting, same as Matsumi's (shared with t
 lib/store.mjs          JSON file store, atomic writes, daily backups
 lib/matsumi.mjs        read the board; the opt-in run logger
 lib/tunebridge.mjs     import Tune's maths and turn a build into Tune's input
+lib/links.mjs          the "Open in Tune" link with ?car=, and the Tailscale host rewrite (shared with the browser)
 lib/remote.mjs         Tailscale remote-access rule (shared by every JS Spec app)
 public/                index.html, app.css, app.js - no framework, no build step
 tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
@@ -306,13 +313,13 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | Route | |
 |---|---|
 | `GET /health` | `{ ok: true, app: "js-spec-garage" }` |
-| `GET /api/summary` | `{ drafts, bestBeat, streak, ... }` for the hub |
+| `GET /api/summary` | `{ drafts, bestBeat, streak, ..., dailyPlayed: { respec, stock } }` for the hub. `dailyPlayed` holds today's draft id per mode, or `null` when that daily hasn't been played (a given-up daily still counts) |
 | `GET /api/status` | Board, Tune and settings status |
 | `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
 | `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts }` (rechecked on the server) |
-| `GET` / `DELETE /api/drafts/:id` | One draft / bin it |
-| `GET /api/drafts/:id/tune` | Starting tune from Tune's maths |
+| `GET` / `DELETE /api/drafts/:id` | One draft / bin it (a free draft is deleted; a daily is kept as `binned: true` so it still counts as that day's go, and is left out of everything else) |
+| `GET /api/drafts/:id/tune` | Starting tune from Tune's maths, plus `input` (the car in Tune's shape, for the `?car=` link) |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
 | `POST /api/drafts/:id/matsumi` | Opt-in: log the run to Matsumi |
 | `GET` / `PUT /api/settings` | `{ matsumiLogging, game }` |

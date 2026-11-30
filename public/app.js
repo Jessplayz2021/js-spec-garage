@@ -6,6 +6,7 @@ import { formatTime, parseTime } from '/lib/time.mjs';
 import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achievements.mjs';
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
+import { localAppHref, tuneHref } from '/lib/links.mjs';
 
 // ---------- state ----------
 
@@ -305,6 +306,10 @@ async function startDeal(mode, { seed = null, selectKey = null } = {}) {
   state.busy = true;
   try {
     const data = await api(`/api/deal?${dealQuery(mode, seed)}`);
+    if (mode === 'daily' && data.played && data.givenUp) {
+      toast(`You gave up today's ${GAME_LABEL[state.game]} daily. That still counts as your go: there's a new one tomorrow.`);
+      return false;
+    }
     if (mode === 'daily' && data.played) {
       go(`d/${data.played}/${draftById(data.played)?.result ? 'run' : 'predict'}`);
       toast(`You've already drafted today's ${GAME_LABEL[state.game]} daily. Here it is.`);
@@ -408,6 +413,7 @@ function renderLobby(root) {
   const respec = state.game === 'respec';
   const dailyId = st?.dailyPlayed?.[state.game] ?? null;
   const dailyDraft = dailyId ? draftById(dailyId) : null;
+  const dailyGivenUp = !!(dailyId && st?.dailyGivenUp?.[state.game]);
   const pending = state.drafts.filter((d) => !d.result);
   const done = state.drafts.filter((d) => d.result);
   const beatRate = done.length ? `${Math.round((done.filter((d) => d.result.beat).length / done.length) * 100)}%` : '—';
@@ -455,9 +461,10 @@ function renderLobby(root) {
       h('div', { class: 'mode-title', text: prettyDate || 'Today' }),
       h('div', { class: 'mode-sub', text: dailyLine }),
       h('div', { class: 'mode-foot' },
-        dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
+        dailyGivenUp ? h('span', { class: 'tag', text: 'GIVEN UP · BACK TOMORROW' })
+          : dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
         h('kbd', { text: 'D' }),
-        h('span', { class: 'mode-go' }, dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
+        h('span', { class: 'mode-go' }, dailyGivenUp ? 'Played' : dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
     h('button', { type: 'button', class: 'mode-card free', onclick: () => startDeal('free'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('dice')),
       h('div', { class: 'mode-kicker' }, icon('dice'), `FREE ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
@@ -1111,22 +1118,6 @@ function tuneInputsLine(d, input) {
   return `${num(i.weight)} kg · ${i.frontPct}% front · ${num(i.powerHp)} hp · ${i.drivetrain} · ${i.piClass} · ${i.compound} tyres ${i.tyreWidthF}/${i.tyreWidthR} · aero ${i.aero}`;
 }
 
-/**
- * A link to another local app (e.g. Tune on http://127.0.0.1:4181). Opened over Tailscale, that
- * address means nothing on the phone, so it becomes the same port on this page's own host, over
- * https (which is how tailscale serve publishes each app).
- */
-function localAppHref(href) {
-  const LOCAL = ['127.0.0.1', 'localhost', '[::1]'];
-  try {
-    const u = new URL(href);
-    if (LOCAL.includes(location.hostname) || !LOCAL.includes(u.hostname) || !u.port) return href;
-    return `https://${location.hostname}:${u.port}${u.pathname}`;
-  } catch {
-    return href;
-  }
-}
-
 async function renderTune(root, d) {
   root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Asking Tune for a starting setup…'));
   let data;
@@ -1135,15 +1126,18 @@ async function renderTune(root, d) {
   } catch (err) {
     data = { available: false, reason: err.message, tuneUrl: state.status?.tune.url };
   }
-  const tuneUrl = localAppHref(data.tuneUrl ?? state.status?.tune.url ?? 'http://127.0.0.1:4181');
+  // Tune opens with this car filled in (?car=, the same input Tune's maths got). Over Tailscale the
+  // link follows this page's host (lib/links.mjs).
+  const input = data.input ?? data.sheet?.input ?? null;
+  const tuneUrl = localAppHref(tuneHref(data.tuneUrl ?? state.status?.tune.url ?? 'http://127.0.0.1:4181', input), location.hostname);
   const openTune = h('a', { class: 'ghost-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('out'), 'Open in Tune');
-  const inputsText = tuneInputsLine(d, data.sheet?.input);
+  const inputsText = tuneInputsLine(d, input);
   const kids = [
     h('div', { class: 'page-head' },
       h('div', {},
         h('div', { class: 'eyebrow', text: 'STARTING TUNE / FROM JS SPEC // TUNE' }),
         h('h2', { text: 'Starting setup, JS Spec style' }),
-        h('p', { text: 'Worked out by Tune\'s own maths for this exact build. Tune can\'t take prefilled values, so "Open in Tune" just opens it: type the car numbers below to save or tweak it there.' })),
+        h('p', { text: 'Worked out by Tune\'s own maths for this exact build. "Open in Tune" opens Tune with this car already filled in, ready to save or tweak. If your copy of Tune is older and opens empty, type in the car numbers below.' })),
       h('div', { class: 'head-actions' }, openTune,
         h('button', { type: 'button', class: 'action-btn', onclick: () => go(`d/${d.id}/run`) }, icon('flag'), d.result ? 'See the result' : 'Go set it for real'))),
     h('div', { class: 'tune-head' },
@@ -1151,7 +1145,7 @@ async function renderTune(root, d) {
       h('button', { type: 'button', class: 'ghost-btn', onclick: async () => toast((await copyText(sheetText(d, data.sheet, inputsText))) ? 'Setup copied.' : 'Couldn\'t copy.') }, icon('copy'), 'Copy setup')),
   ];
   if (!data.available) {
-    kids.push(h('div', { class: 'notice' }, icon('wrench'), h('div', {}, h('strong', { text: data.reason || 'Tune not found; open JS SPEC // TUNE' }), ' ', h('a', { class: 'link-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open JS SPEC // TUNE' }), ' and type the numbers above in by hand.')));
+    kids.push(h('div', { class: 'notice' }, icon('wrench'), h('div', {}, h('strong', { text: data.reason || 'Tune not found; open JS SPEC // TUNE' }), ' ', h('a', { class: 'link-btn', href: tuneUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open JS SPEC // TUNE' }), ' to fill this car in there, or type the numbers above in by hand.')));
   } else {
     kids.push(h('div', { class: 'tune-grid' }, data.sheet.sections.map((sec) => h('section', { class: 'panel tune-card' },
       h('h3', { text: sec.title }),
@@ -1233,10 +1227,21 @@ function renderRunForm(root, d) {
     const ms = parseTime(input.value);
     preview.textContent = ms ? `${formatTime(ms)} → ${formatDelta(ms - d.prediction.ms)} vs the prediction` : 'Type it however: 2:19.990, 2.19.990 or 139.99.';
   });
+  const logBtn = h('button', { type: 'submit', class: 'action-btn big' }, icon('flag'), 'Log it');
+  // One request at a time: a double click (or Enter then a click) must not send the time twice.
+  let sending = false;
+  const busy = (on) => {
+    sending = on;
+    logBtn.disabled = on;
+    input.readOnly = on;
+    if (on) logBtn.setAttribute('aria-busy', 'true'); else logBtn.removeAttribute('aria-busy');
+  };
   const submit = async (e) => {
     e.preventDefault();
+    if (sending) return;
     const ms = parseTime(input.value);
     if (!ms) { shake(input); toast('That doesn\'t look like a time. Try 2:19.990.', true); input.focus(); return; }
+    busy(true);
     try {
       const out = await api(`/api/drafts/${d.id}/result`, { method: 'POST', body: { time: input.value } });
       state.justResult = d.id;
@@ -1245,7 +1250,14 @@ function renderRunForm(root, d) {
       if (out.fresh?.length) toast(`Unlocked: ${out.fresh.map((id) => ACHIEVEMENTS.find((a) => a.id === id)?.title).join(', ')}`);
       render();
     } catch (err) {
+      // Already logged (another tab, or a request that got there first): just show the result.
+      if (err.status === 409) {
+        await refreshDrafts().catch(() => {});
+        if (draftById(d.id)?.result) { await refreshStatus(); render(); return; }
+      }
       toast(err.message, true);
+    } finally {
+      busy(false);
     }
   };
   root.replaceChildren(h('div', { class: 'run-grid' },
@@ -1255,7 +1267,7 @@ function renderRunForm(root, d) {
       h('p', { text: `${d.game === 'respec' ? 'Make those changes to your build in the game' : 'Build it in the game'}, run Matsumi Climb, and type your time. The prediction is ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}.` }),
       h('form', { class: 'time-form', onsubmit: submit },
         input,
-        h('button', { type: 'submit', class: 'action-btn big' }, icon('flag'), 'Log it')),
+        logBtn),
       preview),
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'THE TARGET' }),
@@ -1264,18 +1276,26 @@ function renderRunForm(root, d) {
       h('ul', { class: 'parts' }, d.build.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI` })))),
       h('div', { class: 'result-actions' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Starting tune'),
-        h('button', { type: 'button', class: 'danger-btn', onclick: () => abandon(d) }, icon('trash'), 'Bin this draft')))));
+        h('button', { type: 'button', class: 'danger-btn', onclick: () => abandon(d) }, icon('trash'), d.mode === 'daily' ? 'Give up this daily' : 'Bin this draft')))));
   setTimeout(() => input.focus({ preventScroll: true }), 50);
 }
 
+/** The question before binning. A daily is given up, not wiped: it still uses that day's go. */
+function abandonQuestion(d) {
+  if (d.mode !== 'daily') return `Bin the ${d.car.car} draft? It won't count for anything.`;
+  const which = d.date === state.status?.today ? 'today\'s' : `the ${d.date}`;
+  const game = GAME_LABEL[d.game] ? `${GAME_LABEL[d.game]} ` : '';
+  return `Give up ${which} ${game}daily?\n\nThe ${d.car.car} draft leaves your history and scores nothing, but it still counts as your one go: you can't play ${which} ${game}daily again.`;
+}
+
 async function abandon(d) {
-  if (!window.confirm(`Bin the ${d.car.car} draft? It won't count for anything.`)) return;
+  if (!window.confirm(abandonQuestion(d))) return;
   try {
-    await api(`/api/drafts/${d.id}`, { method: 'DELETE' });
+    const out = await api(`/api/drafts/${d.id}`, { method: 'DELETE' });
     await refreshDrafts();
     await refreshStatus();
     go('play');
-    toast('Draft binned.');
+    toast(out.givenUp ? 'Daily given up. It still counts as your go for that day.' : 'Draft binned.');
   } catch (err) {
     toast(err.message, true);
   }
@@ -1402,7 +1422,8 @@ async function renderModel(root) {
             m.anchorPairs ? metric('ANCHORED ON REPEATS', `±${m.anchorMae.toFixed(2)}s`, `${m.anchorPairs} pairs of runs of the same car (plain curve: ±${m.anchorCurveMae.toFixed(2)}s). They're different builds of the car, so this is a tough test of anchoring, not the re-spec band.`) : null)))),
     h('section', { class: 'panel panel-pad' },
       h('span', { class: 'panel-kicker', text: 'THE ADJUSTMENTS' }),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table' },
+      // On a phone each row stacks, with the column name above each cell (data-label, see app.css).
+      h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table adj-stack' },
         h('thead', {}, h('tr', {}, ['WHAT', 'EFFECT ON TIME', 'WHY'].map((t) => h('th', { text: t })))),
         h('tbody', {}, [
           ['AWD', '−0.8% (A and below) · −0.6% S1 · −0.3% S2 · 0 R/X', 'Traction out of hairpins on a climb'],
@@ -1414,14 +1435,16 @@ async function renderModel(root) {
           ['JS Spec', '−0.4%', 'Front grip, rear problems: the build you drive best'],
           ['Cap', 'Total held to ±6%', 'So the curve stays the boss'],
           ['Re-spec', 'Only the change between the old and new build', 'Your real time already has the old build\'s nudges in it'],
-        ].map((row) => h('tr', {}, row.map((c, i) => h('td', { class: i === 1 ? 'mono' : '', text: c })))))))),
+        ].map((row) => h('tr', {}, row.map((c, i) => h('td', { class: i === 1 ? 'mono' : '', 'data-label': ['What', 'Effect on time', 'Why'][i], text: c })))))))),
   );
 }
 
 function modelChart(model, curve) {
   const W = 760;
   const H = 420;
-  const M = { l: 58, r: 16, t: 12, b: 42 };
+  // Room for the larger axis labels a phone gets (app.css scales the text up under 560px, where the
+  // chart is drawn at under half size).
+  const M = { l: 72, r: 30, t: 12, b: 54 };
   const pis = model.points.map((p) => p.pi);
   const ts = model.points.map((p) => p.t);
   const x0 = Math.floor((Math.min(...pis) - 20) / 50) * 50;
@@ -1434,14 +1457,15 @@ function modelChart(model, curve) {
   const grid = s('g', { class: 'grid' });
   const axis = s('g', { class: 'axis' });
   const ystep = yMax - yMin > 60 ? 20 : 10;
-  for (let t = yMin; t <= yMax; t += ystep) {
+  // Every other label is "minor": a phone hides those so the bigger text doesn't collide.
+  for (let t = yMin, i = 0; t <= yMax; t += ystep, i++) {
     grid.append(s('line', { x1: M.l, x2: W - M.r, y1: Y(t), y2: Y(t) }));
-    axis.append(s('text', { x: M.l - 8, y: Y(t) + 4, 'text-anchor': 'end' }, formatTime(t * 1000).replace(/\.000$/, '')));
+    axis.append(s('text', { class: i % 2 ? 'minor' : null, x: M.l - 8, y: Y(t), 'text-anchor': 'end', 'dominant-baseline': 'middle' }, formatTime(t * 1000).replace(/\.000$/, '')));
   }
   for (let pi = Math.ceil(x0 / 100) * 100; pi <= x1; pi += 100) {
-    axis.append(s('text', { x: X(Math.min(pi, 999)), y: H - M.b + 18, 'text-anchor': 'middle' }, String(Math.min(pi, 999))));
+    axis.append(s('text', { x: X(Math.min(pi, 999)), y: H - M.b + 8, 'text-anchor': 'middle', 'dominant-baseline': 'hanging' }, String(Math.min(pi, 999))));
   }
-  axis.append(s('text', { class: 'axis-title', x: (M.l + W - M.r) / 2, y: H - 6, 'text-anchor': 'middle' }, 'PI'));
+  axis.append(s('text', { class: 'axis-title', x: (M.l + W - M.r) / 2, y: H - 4, 'text-anchor': 'middle' }, 'PI'));
   const seg = curve.filter((p) => p.pi >= x0);
   const bandPath = `M${seg.map((p) => `${X(p.pi).toFixed(1)},${Y(p.t + p.band).toFixed(1)}`).join('L')}L${seg.slice().reverse().map((p) => `${X(p.pi).toFixed(1)},${Y(p.t - p.band).toFixed(1)}`).join('L')}Z`;
   const line = `M${seg.map((p) => `${X(p.pi).toFixed(1)},${Y(p.t).toFixed(1)}`).join('L')}`;
