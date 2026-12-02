@@ -18,6 +18,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **A starting tune** for the exact build, using JS SPEC // TUNE's maths (when Tune is installed next to it).
 - **Scoring, streaks and 15 trophies** once you log the real time, plus a copyable result card.
 - **About the model:** the curve, its error on your board and every run, live.
+- **Data capture** (off by default): real FH6 part prices and PI from the game's Data Out telemetry and your upgrade-shop screenshots, to check Garage's estimates against. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
 
@@ -193,10 +194,48 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
 
 **Board placement** counts the runs faster than the predicted time. A tie goes behind the run that's already there.
 
+## Data capture: real FH6 part prices and PI
+
+Garage's upgrade prices and PI are estimates. To check them against the game's real numbers ([js-spec-idm#32](https://github.com/Jessplayz2021/js-spec-idm/issues/32)), Garage can collect data from two sources the game itself offers. **Both are off by default**, and both only collect: nothing here changes Garage's prices or predictions yet. That rework is a separate change, once there is data across several classes.
+
+Garage **never reads the game's files, install folder or memory, and never sends anything to the game.** It only listens for the packets FH6's own Data Out feature sends, and reads screenshots you took yourself.
+
+### FH6 Data Out telemetry
+
+1. In FH6's settings (FH4 and FH5 keep it under **HUD and Gameplay**): **Data Out: On**, **Data Out IP Address: `127.0.0.1`**, **Data Out IP Port: `5300`**. (If another telemetry app such as SimHub already uses 5300, pick another port in both places.)
+2. In Garage: **Settings → Data capture → FH6 Data Out telemetry: on.** The status line shows "Listening on 127.0.0.1:5300 · N packets/s · last packet …".
+3. Drive. Every build you drive for more than 2 seconds (car ordinal, class, PI, drivetrain, cylinders) is recorded once on the **Telemetry** page, with the most power and torque seen. Power is what the car makes at that moment, so floor it on a straight for its peak.
+4. Data Out sends a car **number** (ordinal), not a name. Click **Link car** once and pick the car from the FH6 list (Stock specs page); Garage remembers it in `data/ordinals.json`. Ordinal 3226 (2017 Ferrari J50) is already known.
+
+The listener binds to `127.0.0.1` only, never to the network. Packets are parsed defensively: FH6 sends 324-byte packets in the Forza Horizon "Dash" layout (confirmed with a real capture: 8,405 packets, all 324 bytes). A packet of any other length is logged once, with a short hex sample, to `data/telemetry-unknown.json` and otherwise ignored. The byte offsets are documented in [`lib/telemetry.mjs`](lib/telemetry.mjs). The format is Turn 10 and Playground Games' Data Out feature: see the [Forza Motorsport 7 "Data Out" feature details](https://forums.forza.net/t/forza-motorsport-7-data-out-feature-details/74013), the [Forza Horizon 6 "Data Out" documentation](https://support.forza.net/hc/en-us/articles/51744149102611-Forza-Horizon-6-Data-Out-Documentation) and, for the Horizon field offsets, the community notes in [FH6_TELEMETRY](https://github.com/Yotshiba/FH6_TELEMETRY/blob/main/fh6_telemetry/constants.py).
+
+### Upgrade-shop screenshots
+
+1. In FH6, open the upgrade shop on a **stock** car, highlight one part, and take a screenshot with Xbox Game Bar (**Win + Alt + PrtScn**). One part per screenshot: the screen shows the part, its price, its effect and the PI with just that part.
+2. In Garage: **Settings → Data capture → Read upgrade-shop screenshots: on.** By default Garage watches Game Bar's own folder, `Videos\Captures` in your Windows profile (worked out on your PC, never stored in this repo). If your screenshots go somewhere else, type the full folder path into **Screenshot folder** and save it.
+3. Each new screenshot is read with **Windows' built-in OCR** (`Windows.Media.Ocr`, through [`scripts/ocr.ps1`](scripts/ocr.ps1)) and lands on the **Parts data** page, grouped by car, next to what Garage's current model says for the same part.
+
+Only `.png`/`.jpg` files taken after you switched it on are read (up to 25 MB each). Screenshots are **never moved, renamed, changed or deleted**; each one is read once (its SHA-256 goes into `data/screens-processed.json`). Screenshots of anything other than the upgrade shop are skipped. If the reader isn't sure about a screenshot (no PI box found, two highlighted parts, a header it can't read), nothing is guessed: it goes to **Needs a look**, where you check the values and save them, or dismiss it. Where Windows OCR isn't available (not Windows, or no OCR language installed), the page says so, and the **Paste values** form takes the same data by hand.
+
+### Files
+
+| File | What's in it |
+|---|---|
+| `data/telemetry.json` | One row per build seen: first and last seen, times seen, ordinal, class, PI, drivetrain, cylinders, peak hp and Nm (the newest 2,000 builds) |
+| `data/telemetry-unknown.json` | Packet lengths Garage didn't recognise, with a 64-byte hex sample (up to 20) |
+| `data/ordinals.json` | Your ordinal → car links |
+| `data/parts-observed.json` | Every observation per car, part and level (price, effect, PI, time, source and screenshot file name), plus the "needs a look" list. Starts with the J50 rows from #32 (source "screenshot via chat") |
+| `data/screens-processed.json` | Hashes of screenshots already read |
+
+All of them are under `data/`, which is git-ignored, and are written atomically (a rename that is retried if Windows briefly locks the file). The capture settings live in `data/garage.json` under `settings.capture`.
+
+**From the phone** (over Tailscale) the Telemetry and Parts data pages are read-only: settings, ordinal links and typed-in parts can only be changed on the PC.
+
 ## Your data
 
 - History, settings, trophies and your stock specs: `data/garage.json`. A daily you gave up stays in it as `binned: true`, so the day's go is still used; it's left out of History, the summary and streaks. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
 - The FH6 car list, once you've downloaded it: `data/fh6-cars.json` (same atomic write; see [Data sources](#data-sources)).
+- Captured telemetry and part prices: see [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - Backups: `data/backups/`. One is taken before the first change each day, and the newest 30 are kept.
 - `data/` is git-ignored. So are screenshots from browser checks, in `.local-screens/`.
 - **Matsumi is read-only** to Garage. Garage reads the board from Matsumi's `GET /api/runs`, or from its `runs.json` when Matsumi is down (see [Run it](#run-it) for where it looks), and never writes or creates that file. It uses only the `runs` list; anything else in the reply or the file (such as Matsumi's `settings`) is ignored.
@@ -213,6 +252,7 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
   - from a terminal: `npm run fh6` (or `npm run fh6 -- --from saved-page.html`).
 
   It's one request with a generic `js-spec-garage/1.0` User-Agent (falling back to `https://forza.net/fh6cars` only if the first fails). The page is parsed defensively (its HTML table, the same table as Markdown, or a JSON data file); malformed rows are skipped and counted. The result is saved to `data/fh6-cars.json` (git-ignored) with the source URL and the fetch date, and a list with no cars never replaces a good one. The tests use a small hand-made fixture of made-up cars in the same format, never a copy of the real page.
+- **FH6 Data Out** telemetry (only when you switch it on) and **your own upgrade-shop screenshots**, read on your PC with Windows OCR. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - **Drivetrain** isn't in the list, so it's guessed: the name first (`RWD`, `AWD`, `quattro`, `xDrive`, `4MATIC`, `4Motion`, `Q4`...), then Garage's own lookup of known cars, then the car type (rally, off-road and pickups AWD; hot hatches FWD), else RWD. Anything not read straight from the name is marked with `?`, and a correction you make is stored in your stock specs and wins.
 
 
@@ -277,7 +317,7 @@ Matsumi and Tune are still reached from the PC over `127.0.0.1`, as before. On t
 
 ## Security
 
-It only listens on `127.0.0.1`. Requests with any other `Host` header are refused, which stops DNS-rebinding tricks. The one exception is this PC's tailnet name, for the logins in `remote.json` (see [Remote access](#remote-access-optional-tailscale)). Changes need an `x-garage: 1` header that other websites can't send without a CORS preflight, and this server never approves one. It serves a fixed list of files and nothing else on disk, under a strict Content-Security-Policy. The page never uses `innerHTML`: car names and everything else are put on the page as plain text. The Matsumi URL must be a loopback address, so the server can't be pointed anywhere else.
+It only listens on `127.0.0.1`. Requests with any other `Host` header are refused, which stops DNS-rebinding tricks. The one exception is this PC's tailnet name, for the logins in `remote.json` (see [Remote access](#remote-access-optional-tailscale)). Changes need an `x-garage: 1` header that other websites can't send without a CORS preflight, and this server never approves one. It serves a fixed list of files and nothing else on disk, under a strict Content-Security-Policy. The page never uses `innerHTML`: car names and everything else are put on the page as plain text. The Matsumi URL must be a loopback address, so the server can't be pointed anywhere else. The Data Out listener binds to `127.0.0.1` only. The one program Garage ever starts is Windows PowerShell, to run `scripts/ocr.ps1` on a screenshot (`lib/ocr.mjs`): no shell, a fixed argument list with the image path as a single argument, `-ExecutionPolicy Bypass` for that one process only (Windows blocks local scripts by default), and a 45-second timeout.
 
 ## Privacy
 
@@ -304,6 +344,15 @@ lib/matsumi.mjs        read the board; the opt-in run logger
 lib/tunebridge.mjs     import Tune's maths and turn a build into Tune's input
 lib/links.mjs          the "Open in Tune" link with ?car=, and the Tailscale host rewrite (shared with the browser)
 lib/remote.mjs         Tailscale remote-access rule (shared by every JS Spec app)
+lib/capture.mjs        data capture: settings, telemetry + screenshots -> parts data, the Garage comparison
+lib/telemetry.mjs      FH6 Data Out packet layout and parser, the 2-second sighting rule, the sightings log
+lib/telemetry-udp.mjs  the Data Out listener (UDP on 127.0.0.1 only)
+lib/screenwatch.mjs    the screenshot folder watcher (read-only, debounced, hash list)
+lib/shopocr.mjs        reads upgrade-shop OCR text into an observation; the manual form check
+lib/ocr.mjs            runs scripts/ocr.ps1 (Windows OCR) through PowerShell; the only child process
+lib/partsdata.mjs      observed parts, the #32 J50 seed, and Garage's closest option for each part
+lib/jsonfile.mjs       small JSON files: atomic writes with rename retry, write queue
+scripts/ocr.ps1        Windows.Media.Ocr on one image, printed as JSON lines
 public/                index.html, app.css, app.js - no framework, no build step
 tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
 ```
@@ -326,9 +375,15 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `GET` / `POST /api/stock-specs` | Your stock specs and the board cars still missing them / add or replace one `{ car, stockPi, stockClass?, drivetrain, hp?, kg? }` |
 | `DELETE /api/stock-specs?car=` | Forget one car's stock specs |
 | `GET /api/fh6[?q=]` | The FH6 list's status, filter choices, and up to 25 cars matching `q` |
+| `GET /api/capture` / `PUT /api/capture/settings` | Capture status / `{ telemetry: { enabled, port }, screenshots: { enabled, folder } }` (PC only) |
+| `POST /api/capture/scan` | Read any new screenshots now (PC only) |
+| `GET /api/telemetry` | Listener status and build sightings |
+| `POST` / `DELETE /api/telemetry/ordinals` | Link `{ ordinal, car }` (a car from the FH6 list) / forget one with `?ordinal=` (PC only) |
+| `GET /api/parts` / `POST /api/parts` | Observed parts per car with Garage's comparison and the needs-a-look list / add one by hand `{ car, stockPi, part, level, priceCr, piAfter, effectKind?, effectValue?, reviewId? }` (PC only) |
+| `DELETE /api/parts/review/:id` | Dismiss a needs-a-look screenshot (PC only) |
 | `POST /api/fh6/import` | Download the FH6 list (body `{}`), or import a saved page (`{ html, name }`, up to 8 MB) |
 
-Every request except `GET` needs the header `x-garage: 1`.
+Every request except `GET` needs the header `x-garage: 1`. "PC only" routes answer 403 over Tailscale.
 
 ## Licence
 

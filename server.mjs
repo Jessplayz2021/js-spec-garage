@@ -19,6 +19,7 @@ import { parseTime } from './lib/time.mjs';
 import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, DEFAULT_MATSUMI_URL } from './lib/matsumi.mjs';
 import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
+import { Capture } from './lib/capture.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 256 * 1024;
@@ -136,6 +137,7 @@ export function createServer({
   remote = REMOTE_OFF,
   fh6File = DEFAULT_FH6_FILE,
   fh6Fetch = globalThis.fetch,
+  capture = null,
 }) {
   let tuneCache = null;
   const getTune = async () => (tuneCache ??= await tune());
@@ -153,6 +155,7 @@ export function createServer({
     try {
       const url = new URL(req.url, 'http://local');
       const port = server.address()?.port;
+      let remoteReq = false; // came in over the tailnet (the phone), not from this PC
 
       // DNS-rebinding guard: a random website can't pretend to be 127.0.0.1. The one extra name
       // allowed is this PC's tailnet name, and only for the logins in remote.json.
@@ -163,10 +166,11 @@ export function createServer({
         const gate = remoteGate({ loopbackOk, headers: req.headers, port, remote });
         if (gate.status === 403) return send(res, 403, PRIVATE_MESSAGE, 'text/plain; charset=utf-8');
         if (!gate.ok) return send(res, 421, { error: 'Unknown host.' });
+        remoteReq = !!gate.remote;
       }
 
       if (url.pathname === '/health' && req.method === 'GET') return send(res, 200, { ok: true, app: APP });
-      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (url.pathname.startsWith('/api/')) return await api(req, res, url, remoteReq);
 
       const entry = STATIC[url.pathname];
       if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
@@ -220,7 +224,7 @@ export function createServer({
   /** Which of them were given up (binned): { respec: bool, stock: bool }. */
   const dailyGivenUp = (date) => ({ respec: !!dailyPlayed(date, 'respec')?.binned, stock: !!dailyPlayed(date, 'stock')?.binned });
 
-  async function api(req, res, url) {
+  async function api(req, res, url, remoteReq = false) {
     const { method } = req;
     const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
@@ -243,6 +247,8 @@ export function createServer({
         dailyPlayed: dailyIds(d),
         dailyGivenUp: dailyGivenUp(d),
         stock: { specs: Object.keys(store.stockSpecs).length, fh6: await fh6Meta(), boardMissing: b.cars.filter((c) => !store.stockSpecs[c.key]).length },
+        viewer: { remote: remoteReq },
+        capture: capture ? { telemetry: capture.settings.telemetry.enabled, screenshots: capture.settings.screenshots.enabled } : null,
         summary: summary(store.drafts),
         unlocked: store.unlocked,
       });
@@ -321,6 +327,40 @@ export function createServer({
       const data = await saveFh6(text, { file: fh6File, source });
       fh6Cache = null;
       return send(res, 200, { ...(await fh6Meta()), counts: data.counts });
+    }
+
+    // ---- data capture: FH6 Data Out telemetry and upgrade-shop screenshots (js-spec-idm#32) ----
+    // Anyone allowed in can look. Changing anything (settings, ordinal links, typed-in parts) only
+    // works from this PC: over the tailnet (the phone) it is read-only.
+    if (['capture', 'telemetry', 'parts'].includes(parts[1])) {
+      if (!capture) return send(res, 503, { error: 'Data capture is not set up in this Garage.' });
+      const write = method !== 'GET' && method !== 'HEAD';
+      if (write && remoteReq) return send(res, 403, { error: 'Only on the PC: the phone can look at captured data but not change it.', code: 'pc-only' });
+      const route = `${method} ${parts.slice(1).join('/')}`;
+      if (route === 'GET capture') return send(res, 200, { ...capture.status(), readOnly: remoteReq });
+      if (route === 'PUT capture/settings') return send(res, 200, { ...(await capture.updateSettings(await readJson(req))), readOnly: false });
+      if (route === 'POST capture/scan') {
+        if (!capture.watcher.watching) throw fail('Screenshot reading is off. Switch it on in Settings first.', 409);
+        await capture.watcher.scanNow();
+        return send(res, 200, capture.status());
+      }
+      if (route === 'GET telemetry') return send(res, 200, { status: capture.status().telemetry, sightings: capture.recorder.sightings(), readOnly: remoteReq });
+      if (route === 'POST telemetry/ordinals') {
+        const fh6 = await getFh6();
+        return send(res, 200, { link: await capture.linkOrdinal(await readJson(req), fh6.cars) });
+      }
+      if (route === 'DELETE telemetry/ordinals') return send(res, 200, { removed: await capture.unlinkOrdinal(url.searchParams.get('ordinal')) });
+      if (route === 'GET parts') {
+        const fh6 = await getFh6();
+        return send(res, 200, { ...capture.partsView({ stockSpecs: store.stockSpecs, fh6Cars: fh6.cars }), status: capture.status(), readOnly: remoteReq });
+      }
+      if (route === 'POST parts') return send(res, 201, { observation: await capture.addManual(await readJson(req)) });
+      if (method === 'DELETE' && parts[2] === 'review' && parts.length === 4) {
+        let id;
+        try { id = decodeURIComponent(parts[3]); } catch { throw fail('That screenshot id is not valid.'); }
+        return send(res, 200, { dismissed: await capture.dismissReview(id) });
+      }
+      return send(res, 404, { error: 'No such API route.' });
     }
 
     // ---- settings ----
@@ -525,7 +565,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const tune = await loadTuneLib(tuneLib);
 
   const remote = loadRemote();
-  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote, fh6File });
+  const capture = await new Capture({ dataDir: path.dirname(path.resolve(dataFile)), store }).load();
+  const cap = await capture.apply();
+  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote, fh6File, capture });
   const fh6 = await loadFh6(fh6File);
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is busy - Garage is probably already running. Try http://127.0.0.1:${PORT}\n`);
@@ -543,6 +585,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(`  Tune:        ${tune.available ? tune.file : `${tune.reason} (${tuneLib})`}`);
     console.log(`  FH6 list:    ${fh6.available ? `${fh6.count} cars, fetched ${String(fh6.fetchedAt).slice(0, 10)} (${fh6File})` : `${fh6.reason} Run npm run fh6 or use the Stock specs page.`}`);
     console.log(`  Stock specs: ${Object.keys(store.stockSpecs).length}`);
+    console.log(`  Telemetry:   ${cap.telemetry.listening ? `listening for FH6 Data Out on ${cap.telemetry.address}:${cap.telemetry.port}` : cap.telemetry.error || 'off (Settings)'}`);
+    console.log(`  Screenshots: ${cap.screenshots.watching ? `reading new screenshots in ${cap.screenshots.folder}` : cap.screenshots.error || 'off (Settings)'}`);
     console.log(`  Ctrl+C to stop.\n`);
   });
+  // Save the last telemetry peaks before Ctrl+C ends the process.
+  process.once('SIGINT', () => { capture.stop().catch(() => {}).finally(() => process.exit(0)); });
 }

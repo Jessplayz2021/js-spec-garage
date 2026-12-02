@@ -43,6 +43,8 @@ const VIEWS = {
   model: { title: 'ABOUT THE MODEL', render: renderModel },
   stock: { title: 'STOCK SPECS', render: renderStock },
   settings: { title: 'SETTINGS', render: renderSettings },
+  telemetry: { title: 'TELEMETRY', render: renderTelemetry },
+  parts: { title: 'PARTS DATA', render: renderParts },
 };
 
 // ---------- helpers ----------
@@ -1648,6 +1650,7 @@ async function renderStock(root) {
 async function renderSettings(root) {
   await refreshStatus();
   const st = state.status;
+  const cap = await api('/api/capture').catch(() => null);
   if (!st) {
     root.replaceChildren(h('div', { class: 'notice bad' }, icon('flag'), h('div', { text: 'The Garage server isn\'t answering.' })));
     return;
@@ -1674,6 +1677,7 @@ async function renderSettings(root) {
           h('div', {}, h('label', { for: 'set-matsumi' }, h('strong', { text: 'Matsumi logging' })),
             h('p', { id: 'set-matsumi-help', text: 'Off by default. When it\'s on, each finished draft gets an "Also log this run to Matsumi" button. Nothing is ever sent unless you click that button for that run. Matsumi has to be running.' })),
           h('span', { class: 'switch' }, toggle, h('i')))),
+      cap ? capturePanel(cap) : null,
       h('section', { class: 'panel panel-pad' },
         h('span', { class: 'panel-kicker', text: 'CONNECTIONS' }),
         h('dl', { class: 'kv' },
@@ -1695,6 +1699,294 @@ async function renderSettings(root) {
           h('kbd', { text: 'Esc' }), h('span', { text: 'Back a step' }),
           h('kbd', { text: 'Tab ←→' }), h('span', { text: 'Move between parts and choose options' }))),
       h('p', { class: 'muted', text: 'Animations follow your system\'s "reduce motion" setting.' })));
+}
+
+// ---------- data capture: telemetry and parts data (js-spec-idm#32) ----------
+// Collecting only. Nothing here changes Garage's prices or predictions. On the phone (over the
+// tailnet) these pages are read-only: the server refuses changes, and the buttons are hidden.
+
+const readOnly = () => !!state.status?.viewer?.remote;
+/** replaceChildren, skipping the null/false of a hidden part (replaceChildren would print "null"). */
+const fill = (el, ...kids) => el.replaceChildren(...kids.filter((k) => k !== null && k !== undefined && k !== false));
+const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
+const signed = (n, digits = 0) => (n === null || n === undefined ? '—' : `${n > 0 ? '+' : n < 0 ? '−' : '±'}${Math.abs(n).toLocaleString('en-GB', { maximumFractionDigits: digits })}`);
+let captureTimer = null;
+window.addEventListener('hashchange', () => { clearInterval(captureTimer); captureTimer = null; });
+
+/** "POWER +18 hp" style text for an effect object. */
+function effectText(e) {
+  if (!e) return '—';
+  if ('hp' in e) return `${signed(e.hp)} hp`;
+  if ('kg' in e) return `${signed(e.kg, 1)} kg`;
+  if ('cm' in e) return `${signed(e.cm, 1)} cm ride height`;
+  if ('s' in e) return `${signed(e.s, 2)} s shift`;
+  if ('grip' in e) return `${signed(e.grip, 2)} grip`;
+  return '—';
+}
+
+function telemetryLine(t) {
+  if (!t) return 'Telemetry status unknown.';
+  if (t.error) return t.error;
+  if (!t.enabled) return 'Off. Switch it on in Settings.';
+  if (!t.listening) return 'Starting…';
+  const last = t.lastPacketAt ? `last packet ${when(t.lastPacketAt)}` : 'no packets yet: check Data Out in FH6';
+  return `Listening on ${t.address}:${t.port} · ${t.packetsPerSec} packets/s · ${last}`;
+}
+
+function screenshotLine(s) {
+  if (!s) return '';
+  if (s.ocr === 'unavailable') return 'Screenshot reading needs Windows\' built-in OCR, which isn\'t available here. Type values in below instead.';
+  if (s.error) return s.error;
+  if (!s.enabled) return 'Off. Switch it on in Settings.';
+  const c = s.counts ?? {};
+  return `Watching ${s.folder} · read ${c.read ?? 0} (saved ${c.saved ?? 0}, need a look ${c.review ?? 0}, not the upgrade shop ${c.notShop ?? 0})${s.ocrProblem ? ` · OCR problem: ${s.ocrProblem}` : ''}`;
+}
+
+// ---- Telemetry page ----
+
+async function renderTelemetry(root) {
+  root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Tuning in…'));
+  await refreshStatus();
+  const head = h('div', { class: 'page-head' }, h('div', {},
+    h('div', { class: 'eyebrow', text: 'CAPTURE / FH6 DATA OUT' }),
+    h('h1', {}, 'Tele', h('span', { text: 'metry.' })),
+    h('p', { text: 'Every build FH6\'s Data Out showed while you drove for more than 2 seconds: car, class, PI, drivetrain and the most power and torque seen. Power is what the car made at that moment, so floor it on a straight to get its peak.' })));
+  const statusEl = h('p', { class: 'status-line', 'aria-live': 'polite' });
+  const body = h('div', { class: 'stack' });
+  const draw = async () => {
+    let data;
+    try { data = await api('/api/telemetry'); } catch (err) { statusEl.textContent = err.message; return; }
+    statusEl.textContent = telemetryLine(data.status);
+    statusEl.classList.toggle('bad', !!data.status.error);
+    const last = data.status.lastCar;
+    const rows = data.sightings.map((s) => h('tr', {},
+      h('td', { class: 't', text: when(s.lastSeen) }),
+      h('td', { class: 'car' }, s.car ? s.car.car : h('span', { class: 'muted', text: `Ordinal ${s.ordinal}` }),
+        s.car?.source === 'built-in' ? h('span', { class: 'tag guess', title: 'Known ordinal shipped with Garage', text: 'KNOWN' }) : null),
+      h('td', {}, classChip(s.carClass, s.pi)),
+      h('td', { text: s.drivetrain }),
+      h('td', { class: 'mono', text: String(s.cylinders) }),
+      h('td', { class: 'mono', text: s.peakHp ? `${num(s.peakHp)} hp` : '—' }),
+      h('td', { class: 'mono', text: s.peakTorqueNm ? `${num(s.peakTorqueNm)} Nm` : '—' }),
+      h('td', { class: 'mono', text: `×${s.seen}` }),
+      h('td', { class: 'row-actions' }, readOnly() ? null : h('button', { type: 'button', class: 'ghost-btn', onclick: () => openOrdinalDialog(s.ordinal, s.car?.car ?? '', draw) }, s.car?.source === 'linked' ? 'Change car' : 'Link car'))));
+    fill(body,
+      last ? h('section', { class: 'panel panel-pad' },
+        h('span', { class: 'panel-kicker', text: data.status.raceOn ? 'DRIVING NOW' : 'LAST CAR SEEN' }),
+        h('h2', { text: last.car?.car ?? `Car ordinal ${last.ordinal}` }),
+        h('p', {}, classChip(last.carClass, last.pi), ` ${last.drivetrain} · ${last.cylinders} cylinders · ordinal ${last.ordinal}`)) : null,
+      h('section', { class: 'panel panel-pad' },
+        h('span', { class: 'panel-kicker', text: `BUILD SIGHTINGS · ${data.sightings.length}` }),
+        data.sightings.length
+          ? h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table' },
+            h('thead', {}, h('tr', {}, ['LAST SEEN', 'CAR', 'PI', 'DRIVE', 'CYL', 'PEAK POWER', 'PEAK TORQUE', 'SEEN', ''].map((t) => h('th', { scope: 'col', text: t })))),
+            h('tbody', {}, rows)))
+          : h('p', { text: data.status.enabled ? 'Nothing yet. Drive for a few seconds with Data Out on.' : 'Nothing yet. Switch telemetry on in Settings, then drive.' })));
+  };
+  root.replaceChildren(head, statusEl, body);
+  await draw();
+  clearInterval(captureTimer);
+  captureTimer = setInterval(() => { if (route().view === 'telemetry' && !document.querySelector('dialog[open]')) draw(); }, 2000);
+}
+
+/** Link a Data Out car ordinal to a car in the FH6 list, once. */
+function openOrdinalDialog(ordinal, current, onSaved) {
+  $('dialog.spec-dialog')?.remove();
+  const err = h('p', { class: 'form-error', role: 'alert' });
+  const results = h('div', { class: 'fh6-results', 'aria-live': 'polite' });
+  const search = h('input', { type: 'search', id: 'ord-q', autocomplete: 'off', placeholder: 'e.g. Ferrari J50', value: current, 'aria-label': 'Find the car in the FH6 list' });
+  const dlg = h('dialog', { class: 'spec-dialog', 'aria-labelledby': 'ord-title' });
+  const close = () => dlg.close();
+  let timer;
+  const find = async () => {
+    const q = search.value.trim();
+    if (q.length < 2) { results.replaceChildren(); return; }
+    try {
+      const data = await api(`/api/fh6?q=${encodeURIComponent(q)}`);
+      if (!data.available) { results.replaceChildren(h('p', { class: 'muted', text: 'Get the FH6 car list first, on the Stock specs page.' })); return; }
+      results.replaceChildren(...(data.matches.length ? data.matches.map((c) => h('div', { class: 'spec-item' },
+        classChip(c.stockClass, c.stockPI),
+        h('div', { class: 'grow' }, h('strong', { text: c.name }), h('small', { text: [c.type, c.country].filter(Boolean).join(' · ') })),
+        h('button', { type: 'button', class: 'ghost-btn', onclick: async () => {
+          try {
+            await api('/api/telemetry/ordinals', { method: 'POST', body: { ordinal, car: c.name } });
+            close();
+            toast(`Ordinal ${ordinal} is the ${c.name}.`);
+            onSaved?.();
+          } catch (e) { err.textContent = e.message; }
+        } }, 'This one'))) : [h('p', { class: 'muted', text: 'No car in the list matches that.' })]));
+    } catch (e) { err.textContent = e.message; }
+  };
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(find, 180); });
+  dlg.append(h('div', { class: 'spec-form' },
+    h('div', { class: 'spec-head' },
+      h('span', { class: 'panel-kicker', text: 'LINK A CAR' }),
+      h('h2', { id: 'ord-title', text: `Which car is ordinal ${ordinal}?` }),
+      h('p', { text: 'Data Out sends a number for each car, not its name. Pick it once from the FH6 list and Garage remembers it (data/ordinals.json).' })),
+    h('div', { class: 'fh6-search' }, search, results),
+    err,
+    h('div', { class: 'result-actions' },
+      current ? h('button', { type: 'button', class: 'danger-btn', onclick: async () => {
+        try { await api(`/api/telemetry/ordinals?ordinal=${ordinal}`, { method: 'DELETE' }); close(); onSaved?.(); } catch (e) { err.textContent = e.message; }
+      } }, 'Forget my link') : null,
+      h('button', { type: 'button', class: 'ghost-btn', onclick: close }, 'Cancel'))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  search.focus();
+  if (current) find();
+}
+
+// ---- Parts data page ----
+
+async function renderParts(root) {
+  root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Reading the price tags…'));
+  await refreshStatus();
+  const data = await api('/api/parts');
+  const ro = readOnly();
+  const reload = () => renderParts(root);
+  const shots = data.status.screenshots;
+  const form = manualForm(reload);
+
+  const carPanels = data.cars.map((c) => h('section', { class: 'panel panel-pad' },
+    h('div', { class: 'panel-title-row' },
+      h('div', {}, h('span', { class: 'panel-kicker', text: `${c.parts.length} PART${c.parts.length === 1 ? '' : 'S'} SEEN` }), h('h2', {}, c.car, ' ', classChip(c.stockClass, c.stockPi))),
+      h('small', { class: 'muted', text: `Garage compares as ${c.assumed.drivetrain}, ${aspirationLabel(c.assumed.aspiration).toLowerCase()}` })),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table parts-table' },
+      h('thead', {}, h('tr', {}, ['PART', 'LEVEL', 'PRICE', 'EFFECT', 'PI WITH IT', 'SEEN', 'GARAGE NOW', 'REAL − GARAGE'].map((t) => h('th', { scope: 'col', text: t })))),
+      h('tbody', {}, c.parts.map((p) => {
+        const o = p.latest ?? {};
+        const g = p.garage;
+        return h('tr', {},
+          h('td', { class: 'car', text: p.part }),
+          h('td', { text: p.level || '—' }),
+          h('td', { class: 'mono', text: o.priceCr === null || o.priceCr === undefined ? '—' : cr(o.priceCr) }),
+          h('td', { class: 'mono', text: effectText(o.effect), title: o.note ?? '' }),
+          h('td', {}, o.piAfter ? classChip(o.classAfter, o.piAfter) : '—', ' ', h('span', { class: 'mono', text: o.piDelta === null || o.piDelta === undefined ? '' : signedPi(o.piDelta) })),
+          h('td', { class: 'mono', title: p.observations.map((x) => `${when(x.at)} · ${x.source}${x.file ? ` · ${x.file}` : ''}`).join('\n'), text: `×${p.count} · ${o.source ?? ''}` }),
+          h('td', {}, g ? [h('span', { class: 'mono', text: `${cr(g.credits)} · ${signedPi(g.pi)}` }), h('small', { class: 'block muted', text: `${g.categoryLabel}: ${g.label}` }), g.lumped ? h('span', { class: 'tag guess', title: 'Garage prices the whole category as one part', text: 'WHOLE CATEGORY' }) : null] : h('span', { class: 'muted', text: 'Not in Garage' })),
+          h('td', { class: 'mono gap-cell' }, p.gap ? [
+            h('span', { class: p.gap.credits === null ? '' : Math.abs(p.gap.credits) > 1500 ? 'd-bad' : 'd-good', text: p.gap.credits === null ? '—' : `${signed(p.gap.credits)} CR` }),
+            h('span', { class: p.gap.pi === null ? '' : Math.abs(p.gap.pi) > 3 ? 'd-bad' : 'd-good', text: p.gap.pi === null ? '' : ` · ${signedPi(p.gap.pi)} PI` }),
+          ] : '—'));
+      }))))));
+
+  const review = data.review.length ? h('section', { class: 'panel panel-pad' },
+    h('span', { class: 'panel-kicker', text: `NEEDS A LOOK · ${data.review.length}` }),
+    h('p', { text: 'The reader wasn\'t sure about these screenshots, so nothing was saved from them. Check the values and save, or dismiss.' }),
+    h('div', { class: 'spec-list' }, data.review.map((r) => h('div', { class: 'spec-item' },
+      h('div', { class: 'grow' },
+        h('strong', { text: [r.parsed.car, r.parsed.level, r.parsed.part].filter(Boolean).join(' · ') || r.file }),
+        h('small', { text: `${r.file} · ${when(r.at)} · ${r.parsed.priceCr !== null ? cr(r.parsed.priceCr) : 'no price'} · ${r.parsed.piAfter ? `PI ${r.parsed.piAfter}` : 'no PI'}` }),
+        h('small', { class: 'form-error', text: r.reasons.join(' ') })),
+      ro ? null : h('button', { type: 'button', class: 'ghost-btn', onclick: () => form.fill(r) }, 'Check and save'),
+      ro ? null : h('button', { type: 'button', class: 'danger-btn', 'aria-label': `Dismiss ${r.file}`, onclick: async () => {
+        try { await api(`/api/parts/review/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); reload(); } catch (e) { toast(e.message, true); }
+      } }, icon('trash')))))) : null;
+
+  root.replaceChildren(
+    h('div', { class: 'page-head' }, h('div', {},
+      h('div', { class: 'eyebrow', text: 'CAPTURE / REAL PART PRICES' }),
+      h('h1', {}, 'Parts ', h('span', { text: 'data.' })),
+      h('p', { text: 'Real FH6 prices and PI, one part at a time on the stock car, read from your upgrade-shop screenshots or typed in. The last column is how far Garage\'s current model is off. Collecting only: Garage\'s prices don\'t change yet.' }))),
+    h('p', { class: `status-line${shots.error ? ' bad' : ''}`, text: screenshotLine(shots) }),
+    h('div', { class: 'stack' }, review, ...carPanels, ro ? null : form.el));
+}
+
+/** The manual "paste values" form: the fallback when OCR isn't available, and for fixing a screenshot. */
+function manualForm(onSaved) {
+  const err = h('p', { class: 'form-error', role: 'alert' });
+  const field = (id, label, input) => h('label', { class: 'field', for: id }, h('span', { text: label }), input);
+  const inp = (id, attrs = {}) => h('input', { id, autocomplete: 'off', ...attrs });
+  const f = {
+    car: inp('pm-car', { maxlength: '120', placeholder: '2017 Ferrari J50' }),
+    stockPi: inp('pm-stock', { inputmode: 'numeric', maxlength: '3', placeholder: '772' }),
+    part: inp('pm-part', { maxlength: '120', placeholder: 'Intake' }),
+    level: inp('pm-level', { maxlength: '40', placeholder: 'Race' }),
+    priceCr: inp('pm-price', { inputmode: 'numeric', placeholder: '1800' }),
+    piAfter: inp('pm-pi', { inputmode: 'numeric', maxlength: '3', placeholder: '775' }),
+    effectKind: h('select', { id: 'pm-kind' }, [['', 'No number'], ['hp', 'Power (hp)'], ['kg', 'Weight (kg)'], ['cm', 'Ride height (cm)'], ['s', 'Shift time (s)'], ['grip', 'Grip']].map(([v, t]) => h('option', { value: v, text: t }))),
+    effectValue: inp('pm-eff', { inputmode: 'decimal', placeholder: '+18' }),
+  };
+  let reviewId = '';
+  const title = h('h2', { text: 'Type in a part' });
+  const submit = async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
+    if (reviewId) body.reviewId = reviewId;
+    try {
+      await api('/api/parts', { method: 'POST', body });
+      toast(`Saved: ${body.level} ${body.part} on the ${body.car}.`);
+      onSaved();
+    } catch (e2) { err.textContent = e2.message; }
+  };
+  const el = h('section', { class: 'panel panel-pad', id: 'parts-form' }, h('form', { class: 'spec-form flat', onsubmit: submit, novalidate: true },
+    h('div', {}, h('span', { class: 'panel-kicker', text: 'PASTE VALUES' }), title,
+      h('p', { text: 'One part fitted to the stock car: its price, its effect and the PI shown with just that part. Use this when a screenshot can\'t be read.' })),
+    h('div', { class: 'spec-row' }, field('pm-car', 'Car', f.car), field('pm-stock', 'Stock PI', f.stockPi)),
+    h('div', { class: 'spec-row' }, field('pm-part', 'Part', f.part), field('pm-level', 'Level', f.level)),
+    h('div', { class: 'spec-row' }, field('pm-price', 'Price (CR)', f.priceCr), field('pm-pi', 'PI with the part', f.piAfter)),
+    h('div', { class: 'spec-row' }, field('pm-kind', 'Effect', f.effectKind), field('pm-eff', 'Amount', f.effectValue)),
+    err,
+    h('div', { class: 'result-actions' }, h('button', { type: 'submit', class: 'action-btn' }, icon('flag'), 'Save part'))));
+  const fill = (r) => {
+    const p = r.parsed;
+    reviewId = r.id;
+    title.textContent = `Check ${r.file}`;
+    f.car.value = p.car ?? ''; f.stockPi.value = p.stockPi ?? ''; f.part.value = p.part ?? ''; f.level.value = p.level ?? '';
+    f.priceCr.value = p.priceCr ?? ''; f.piAfter.value = p.piAfter ?? '';
+    const [kind, val] = Object.entries(p.effect ?? {})[0] ?? ['', ''];
+    f.effectKind.value = kind; f.effectValue.value = val === '' ? '' : String(val);
+    el.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' });
+    f.car.focus();
+  };
+  return { el, fill };
+}
+
+// ---- Settings: the capture panel ----
+
+function capturePanel(cap) {
+  const ro = readOnly();
+  const panel = h('section', { class: 'panel panel-pad' });
+  const draw = (c) => {
+    const t = c.settings.telemetry;
+    const sh = c.settings.screenshots;
+    const put = async (body, msg) => {
+      try { const next = await api('/api/capture/settings', { method: 'PUT', body }); draw(next); if (msg) toast(msg(next)); await refreshStatus(); } catch (e) { toast(e.message, true); draw(c); }
+    };
+    const telToggle = h('input', { type: 'checkbox', id: 'set-telemetry', 'aria-describedby': 'set-telemetry-help', disabled: ro || null });
+    telToggle.checked = t.enabled;
+    telToggle.addEventListener('change', () => put({ telemetry: { enabled: telToggle.checked } }, (n) => (n.telemetry.listening ? `Listening on 127.0.0.1:${n.telemetry.port}.` : n.telemetry.error || 'Telemetry off.')));
+    const portIn = h('input', { id: 'set-port', inputmode: 'numeric', maxlength: '5', value: String(t.port), disabled: ro || null });
+    const shotToggle = h('input', { type: 'checkbox', id: 'set-shots', 'aria-describedby': 'set-shots-help', disabled: ro || c.screenshots.ocr === 'unavailable' || null });
+    shotToggle.checked = sh.enabled;
+    shotToggle.addEventListener('change', () => put({ screenshots: { enabled: shotToggle.checked } }, (n) => (n.screenshots.watching ? 'Watching for new screenshots.' : n.screenshots.error || 'Screenshot reading off.')));
+    const folderIn = h('input', { id: 'set-folder', maxlength: '260', value: sh.folder, placeholder: c.screenshots.folderIsDefault ? c.screenshots.folder : 'Game Bar\'s Captures folder', disabled: ro || null });
+    fill(panel,
+      h('span', { class: 'panel-kicker', text: 'DATA CAPTURE (REAL FH6 PRICES AND PI)' }),
+      ro ? h('p', { class: 'muted', text: 'Read-only here: change these on the PC.' }) : null,
+      h('div', { class: 'switch-row' },
+        h('div', {}, h('label', { for: 'set-telemetry' }, h('strong', { text: 'FH6 Data Out telemetry' })),
+          h('p', { id: 'set-telemetry-help', text: 'Off by default. Listens on 127.0.0.1 only, for the packets FH6 sends when Data Out is on. Records each build you drive (car, class, PI, drivetrain, peak power and torque) on the Telemetry page. Nothing is sent to the game.' }),
+          h('p', { class: 'status-line', text: telemetryLine(c.telemetry) })),
+        h('span', { class: 'switch' }, telToggle, h('i'))),
+      h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); put({ telemetry: { port: portIn.value } }, (n) => `Port set to ${n.settings.telemetry.port}.`); } },
+        h('label', { class: 'field', for: 'set-port' }, h('span', { text: 'Port (the same as "Data Out IP Port" in FH6)' }), portIn),
+        ro ? null : h('button', { type: 'submit', class: 'ghost-btn' }, 'Save port')),
+      h('div', { class: 'switch-row' },
+        h('div', {}, h('label', { for: 'set-shots' }, h('strong', { text: 'Read upgrade-shop screenshots' })),
+          h('p', { id: 'set-shots-help', text: 'Off by default. Reads new screenshots in the folder below with Windows\' built-in OCR and saves the part, price, effect and PI to the Parts data page. Only screenshots taken after you switch it on; they are never moved or deleted.' }),
+          h('p', { class: 'status-line', text: screenshotLine(c.screenshots) })),
+        h('span', { class: 'switch' }, shotToggle, h('i'))),
+      h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); put({ screenshots: { folder: folderIn.value } }, (n) => `Screenshot folder: ${n.screenshots.folder || 'none'}.`); } },
+        h('label', { class: 'field', for: 'set-folder' }, h('span', { text: 'Screenshot folder (blank = Game Bar\'s Videos\\Captures)' }), folderIn),
+        ro ? null : h('button', { type: 'submit', class: 'ghost-btn' }, 'Save folder'),
+        ro || !c.screenshots.watching ? null : h('button', { type: 'button', class: 'ghost-btn', onclick: async () => {
+          try { const n = await api('/api/capture/scan', { method: 'POST' }); draw(n); toast('Folder checked.'); } catch (e) { toast(e.message, true); }
+        } }, icon('reset'), 'Check now')));
+  };
+  draw(cap);
+  return panel;
 }
 
 // ---------- keyboard ----------
