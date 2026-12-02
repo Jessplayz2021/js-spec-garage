@@ -7,7 +7,7 @@ import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achieveme
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
 import { localAppHref, tuneHref } from '/lib/links.mjs';
-import { realPiState, applyRealPi, draftWithRealPi, checkChoiceReal, gapLine, REAL_PI_MIN, REAL_PI_MAX } from '/lib/realpi.mjs';
+import { realPiState, applyRealPi, draftWithRealPi, lockInPi, checkChoiceReal, gapLine, REAL_PI_MIN, REAL_PI_MAX } from '/lib/realpi.mjs';
 
 // ---------- state ----------
 
@@ -1142,9 +1142,15 @@ function draftRealPiPanel(d, raw) {
       await reload();
     } catch (err) { toast(err.message, true); }
   };
+  // The result is scored with the PI known at lock-in; a number set since is shown for information.
+  const lock = lockInPi(raw);
+  const fromLockIn = rec && lock.source === 'game' && lock.at === rec.at && lock.pi === rec.pi;
+  const uses = fromLockIn
+    ? 'The class, cap check and board slot use it'
+    : `Shown for information: the board slot and trophies use the PI at lock-in (${lock.source === 'game' ? 'the game\'s' : 'Garage\'s'} ${lock.cls} ${lock.pi})`;
   const draw = (offer) => fill(el,
     h('span', { class: 'panel-kicker', text: 'REAL PI (FROM THE GAME)' }),
-    rec ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. The class, cap check and board slot use it; the time was predicted at Garage's ${rec.predictedPi}.` }))
+    rec ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. ${uses}; the time was predicted at Garage's ${rec.predictedPi}.` }))
       : h('p', { class: 'muted', text: `Garage predicted ${d.build.piClass} ${d.build.pi} for this build. ${ro ? 'If the game showed something else, set it from the PC.' : 'If the game shows something else, enter it.'}` }),
     offer && !ro && !(rec && rec.pi === offer.pi) ? offerLine(offer, () => save(offer.pi, 'telemetry')) : null,
     ro ? (rec ? h('small', { class: 'muted', text: 'Set on the PC: the phone can see it but not change it.' }) : null)
