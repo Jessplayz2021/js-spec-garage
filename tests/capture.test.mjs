@@ -10,7 +10,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
-import { ScreenWatcher, defaultScreenshotFolder, checkFolder, MAX_TRIES } from '../lib/screenwatch.mjs';
+import { ScreenWatcher, defaultScreenshotFolder, checkFolder, checkSince, earliestSince, MAX_TRIES } from '../lib/screenwatch.mjs';
 import { Capture, captureSettings, checkCaptureInput, DEFAULT_CAPTURE } from '../lib/capture.mjs';
 import { TelemetryRecorder } from '../lib/telemetry-udp.mjs';
 import { emptyParts, applySeed, addObservation, garageEquivalent, J50_SEED, partKeyOf } from '../lib/partsdata.mjs';
@@ -309,6 +309,7 @@ test('routes: the PC can change capture settings and links; the phone can only l
     ['DELETE', '/api/telemetry/ordinals?ordinal=4321', undefined],
     ['POST', '/api/parts', { car: 'x', stockPi: 700, part: 'Race Intake', priceCr: 1, piAfter: 701 }],
     ['DELETE', '/api/parts/review/abc', undefined],
+    ['POST', '/api/capture/backfill', { since: '2026-12-01' }],
   ];
   for (const [method, p, body] of writes) {
     const r = await req(port, p, { method, headers: PHONE, body });
@@ -326,6 +327,10 @@ test('routes: the PC can change capture settings and links; the phone can only l
   assert.equal(tel.json.screenshots.watching, true);
   assert.equal((await req(port, '/api/capture/settings', { method: 'PUT', headers: PC, body: { telemetry: { port: 1 } } })).status, 400);
   assert.equal((await req(port, '/api/capture/scan', { method: 'POST', headers: PC })).status, 200);
+  assert.equal((await req(port, '/api/capture/backfill', { method: 'POST', headers: PC, body: { since: '2001-01-01' } })).status, 400);
+  const bf = await req(port, '/api/capture/backfill', { method: 'POST', headers: PC, body: { since: isoDay(capture.now()) } });
+  assert.equal(bf.status, 200);
+  assert.deepEqual(Object.keys(bf.json.backfill), ['since', 'read', 'saved', 'review', 'notShop']);
 
   // Link an ordinal to a car from the FH6 list, once.
   assert.equal((await req(port, '/api/telemetry/ordinals', { method: 'POST', headers: PC, body: { ordinal: 4321, car: 'Not A Car' } })).status, 400);
@@ -349,6 +354,76 @@ test('routes: the PC can change capture settings and links; the phone can only l
   assert.deepEqual([sport.garage.category, sport.garage.option, sport.gap.credits], ['engine', 'sport', 900 - 7500]);
   assert.equal((await req(port, '/api/parts/review/nope', { method: 'DELETE', headers: PC })).status, 404);
   assert.equal((await req(port, '/api/capture/other', { headers: PC })).status, 404);
+});
+
+// ---------- reading older screenshots (backfill) ----------
+
+const DAY = 86_400_000;
+const isoDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+/** OCR of a race-results screen: a class + PI, the car and prize credits, but no part. */
+const raceResults = {
+  width: 1920, height: 1080, lines: [
+    { text: 'S1 772', x: 40, y: 40, w: 110, h: 30 }, { text: '2017 Ferrari J50', x: 165, y: 40, w: 220, h: 30 },
+    { text: 'RACE RESULTS', x: 800, y: 120, w: 300, h: 40 }, { text: '1st', x: 300, y: 300, w: 40, h: 30 },
+    { text: 'S1 800', x: 1050, y: 300, w: 110, h: 30 }, { text: 'CR 25,000', x: 1300, y: 300, w: 160, h: 30 },
+    { text: 'SKILL POINTS +3', x: 1300, y: 360, w: 220, h: 30 },
+  ],
+};
+
+test('read since: a date up to 30 days back, never the future', () => {
+  const now = new Date(2026, 11, 2, 18, 30).getTime();
+  assert.equal(earliestSince(now), new Date(2026, 10, 2).getTime());
+  assert.deepEqual(checkSince('2026-11-25', now), { ok: true, ms: new Date(2026, 10, 25).getTime() });
+  assert.equal(checkSince('2026-11-02', now).ok, true, 'exactly 30 days back is allowed');
+  assert.match(checkSince('2026-11-01', now).error, /30 days/);
+  assert.match(checkSince('2026-12-03', now).error, /future/);
+  assert.equal(checkSince('2026-12-02T09:15', now).ok, true);
+  for (const bad of ['', 'yesterday', '2026-02-30', '2026-13-01', null, 12345]) assert.equal(checkSince(bad, now).ok, false, String(bad));
+});
+
+test('read older screenshots: picks up shots taken before reading was on, within the cap, once', async (t) => {
+  const shop = screen(J50_SCREENS[5].on); // Twin Turbo
+  const screens = { 'shop-5-days.png': shop, 'too-old.png': screen(J50_SCREENS[6].on), 'race-results.png': raceResults };
+  for (let i = 0; i < 25; i++) screens[`photo-${i}.png`] = { width: 1920, height: 1080, lines: [{ text: `Photo mode ${i}`, x: 20, y: 1000, w: 200, h: 30 }, { text: 'CR 1,000', x: 1600, y: 40, w: 150, h: 30 }] };
+  const { capture, shots } = await makeCapture(t, { screens });
+  const now = NOW - 60_000; // the capture clock
+  const write = async (name, ageDays) => {
+    await fs.writeFile(path.join(shots, name), PNG(name));
+    await fs.utimes(path.join(shots, name), new Date(now - ageDays * DAY), new Date(now - ageDays * DAY));
+  };
+  await write('shop-5-days.png', 5);
+  await write('race-results.png', 3);
+  await write('too-old.png', 40);
+  for (let i = 0; i < 25; i++) await write(`photo-${i}.png`, 2);
+
+  // Switched on today: older screenshots aren't read...
+  await capture.updateSettings({ screenshots: { enabled: true, folder: shots } });
+  await capture.watcher.initialScan;
+  await capture.watcher.scanNow();
+  assert.equal(capture.watcher.counts.read, 0);
+
+  // ...until you ask. More than 30 days back is refused.
+  await assert.rejects(capture.backfill({ since: isoDay(now - 45 * DAY) }), /30 days/);
+  const r = await capture.backfill({ since: isoDay(earliestSince(now)) });
+  assert.deepEqual(r.backfill, { since: new Date(earliestSince(now)).toISOString(), read: 27, saved: 1, review: 0, notShop: 26 });
+  assert.equal(r.settings.screenshots.since, r.backfill.since);
+  const view = capture.partsView();
+  assert.equal(view.review.length, 0, 'race results and photos never reach "Needs a look"');
+  const turbo = view.cars[0].parts.find((p) => p.part === 'Twin Turbo');
+  assert.deepEqual([turbo.count, turbo.latest.file], [2, 'shop-5-days.png']);
+
+  // Again: everything there was already read (by hash), and the 40-day-old one stays unread.
+  const again = await capture.backfill({ since: isoDay(earliestSince(now)) });
+  assert.equal(again.backfill.read, 0);
+  const processed = JSON.parse(await fs.readFile(path.join(capture.watcher.processed.file), 'utf8'));
+  assert.equal(processed.files.some((f) => f.file === 'too-old.png'), false);
+  assert.equal(processed.files.length, 27);
+  // Never moved or deleted.
+  assert.equal((await fs.readdir(shots)).length, 28);
+
+  // Off Windows there is nothing to read with.
+  const linux = await makeCapture(t, { platform: 'linux' });
+  await assert.rejects(linux.capture.backfill({ since: isoDay(now) }), /only works on Windows/);
 });
 
 test('routes: without capture set up, the routes say so', async (t) => {

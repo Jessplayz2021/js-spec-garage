@@ -344,6 +344,7 @@ export function createServer({
         await capture.watcher.scanNow();
         return send(res, 200, capture.status());
       }
+      if (route === 'POST capture/backfill') return send(res, 200, { ...(await capture.backfill(await readJson(req))), readOnly: false });
       if (route === 'GET telemetry') return send(res, 200, { status: capture.status().telemetry, sightings: capture.recorder.sightings(), readOnly: remoteReq });
       if (route === 'POST telemetry/ordinals') {
         const fh6 = await getFh6();

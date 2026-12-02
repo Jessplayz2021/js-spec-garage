@@ -213,9 +213,10 @@ The listener binds to `127.0.0.1` only, never to the network. Packets are parsed
 
 1. In FH6, open the upgrade shop on a **stock** car, highlight one part, and take a screenshot with Xbox Game Bar (**Win + Alt + PrtScn**). One part per screenshot: the screen shows the part, its price, its effect and the PI with just that part.
 2. In Garage: **Settings → Data capture → Read upgrade-shop screenshots: on.** By default Garage watches Game Bar's own folder, `Videos\Captures` in your Windows profile (worked out on your PC, never stored in this repo). If your screenshots go somewhere else, type the full folder path into **Screenshot folder** and save it.
-3. Each new screenshot is read with **Windows' built-in OCR** (`Windows.Media.Ocr`, through [`scripts/ocr.ps1`](scripts/ocr.ps1)) and lands on the **Parts data** page, grouped by car, next to what Garage's current model says for the same part.
+3. **Screenshots you took before switching it on:** pick a date under **Also read screenshots taken since** (up to 30 days back) and click **Read older screenshots**. Screenshots already read are skipped.
+4. Each new screenshot is read with **Windows' built-in OCR** (`Windows.Media.Ocr`, through [`scripts/ocr.ps1`](scripts/ocr.ps1)) and lands on the **Parts data** page, grouped by car, next to what Garage's current model says for the same part.
 
-Only `.png`/`.jpg` files taken after you switched it on are read (up to 25 MB each). Screenshots are **never moved, renamed, changed or deleted**; each one is read once (its SHA-256 goes into `data/screens-processed.json`). Screenshots of anything other than the upgrade shop are skipped. If the reader isn't sure about a screenshot (no PI box found, two highlighted parts, a header it can't read), nothing is guessed: it goes to **Needs a look**, where you check the values and save them, or dismiss it. Where Windows OCR isn't available (not Windows, or no OCR language installed), the page says so, and the **Paste values** form takes the same data by hand.
+Only `.png`/`.jpg` files taken after you switched it on (or since the date you picked, at most 30 days back) are read, up to 25 MB each. Screenshots are **never moved, renamed, changed or deleted**; each one is read once (its SHA-256 goes into `data/screens-processed.json`). Screenshots of anything other than the upgrade shop are skipped quietly: a screenshot only counts as the shop when it shows a part name, a price and a class + PI, so race results, photo mode and menus never fill "Needs a look", even when reading a month of old screenshots. If the reader isn't sure about a screenshot (no PI box found, two highlighted parts, a header it can't read), nothing is guessed: it goes to **Needs a look**, where you check the values and save them, or dismiss it. Where Windows OCR isn't available (not Windows, or no OCR language installed), the page says so, and the **Paste values** form takes the same data by hand.
 
 ### Files
 
@@ -377,6 +378,7 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `GET /api/fh6[?q=]` | The FH6 list's status, filter choices, and up to 25 cars matching `q` |
 | `GET /api/capture` / `PUT /api/capture/settings` | Capture status / `{ telemetry: { enabled, port }, screenshots: { enabled, folder } }` (PC only) |
 | `POST /api/capture/scan` | Read any new screenshots now (PC only) |
+| `POST /api/capture/backfill` | `{ since: "YYYY-MM-DD" }`: also read screenshots taken since then, at most 30 days back; switches reading on (PC only) |
 | `GET /api/telemetry` | Listener status and build sightings |
 | `POST` / `DELETE /api/telemetry/ordinals` | Link `{ ordinal, car }` (a car from the FH6 list) / forget one with `?ordinal=` (PC only) |
 | `GET /api/parts` / `POST /api/parts` | Observed parts per car with Garage's comparison and the needs-a-look list / add one by hand `{ car, stockPi, part, level, priceCr, piAfter, effectKind?, effectValue?, reviewId? }` (PC only) |

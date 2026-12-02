@@ -98,6 +98,11 @@ test('shop OCR: low confidence is flagged, not guessed', () => {
 test('shop OCR: a screenshot of something else is not the upgrade shop', () => {
   const other = { width: 1920, height: 1080, lines: [{ text: 'Horizon Festival', x: 800, y: 100, w: 300, h: 40 }, { text: 'Press Enter to continue', x: 760, y: 980, w: 400, h: 30 }] };
   assert.equal(parseShopScreen(other).shop, false);
+  // Race results: a class + PI, the car, a PI badge and prize credits, but no part. Skipped, not "needs a look".
+  const results = { width: 1920, height: 1080, lines: [{ text: 'S1 772', x: 40, y: 40, w: 110, h: 30 }, { text: '2017 Ferrari J50', x: 165, y: 40, w: 220, h: 30 }, { text: 'RACE RESULTS', x: 800, y: 120, w: 300, h: 40 }, { text: 'S1 800', x: 1050, y: 300, w: 110, h: 30 }, { text: 'CR 25,000', x: 1300, y: 300, w: 160, h: 30 }] };
+  assert.equal(parseShopScreen(results).shop, false);
+  // A part and a price but no class or PI anywhere: not the shop either.
+  assert.equal(parseShopScreen({ width: 1920, height: 1080, lines: [{ text: 'New Brakes', x: 100, y: 500, w: 200, h: 30 }, { text: 'CR 500', x: 700, y: 500, w: 100, h: 30 }] }).shop, false);
   for (const bad of [{}, null, undefined, { lines: 'x' }, { lines: [null, { text: 42 }, { text: '' }] }]) {
     const r = parseShopScreen(bad);
     assert.equal(r.shop, false);

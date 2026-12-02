@@ -1739,7 +1739,7 @@ function screenshotLine(s) {
   if (s.error) return s.error;
   if (!s.enabled) return 'Off. Switch it on in Settings.';
   const c = s.counts ?? {};
-  return `Watching ${s.folder} · read ${c.read ?? 0} (saved ${c.saved ?? 0}, need a look ${c.review ?? 0}, not the upgrade shop ${c.notShop ?? 0})${s.ocrProblem ? ` · OCR problem: ${s.ocrProblem}` : ''}`;
+  return `Watching ${s.folder} for screenshots since ${when(s.since)} · read ${c.read ?? 0} (saved ${c.saved ?? 0}, need a look ${c.review ?? 0}, not the upgrade shop ${c.notShop ?? 0})${s.ocrProblem ? ` · OCR problem: ${s.ocrProblem}` : ''}`;
 }
 
 // ---- Telemetry page ----
@@ -1945,6 +1945,34 @@ function manualForm(onSaved) {
 
 // ---- Settings: the capture panel ----
 
+/** YYYY-MM-DD in local time, for a date input. */
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** "Read older screenshots": also read screenshots taken since a date, up to 30 days back (PC only). */
+function backfillForm(c, draw) {
+  const today = new Date();
+  const earliest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
+  const dayIn = h('input', { type: 'date', id: 'set-since', min: isoDay(earliest), max: isoDay(today), value: isoDay(today) });
+  const btn = h('button', { type: 'submit', class: 'ghost-btn' }, icon('clock'), 'Read older screenshots');
+  return h('form', { class: 'inline-form', onsubmit: async (e) => {
+    e.preventDefault();
+    btn.disabled = true;
+    toast('Reading screenshots… this can take a while for a lot of them.');
+    try {
+      const n = await api('/api/capture/backfill', { method: 'POST', body: { since: dayIn.value } });
+      draw(n);
+      const b = n.backfill;
+      toast(`Read ${b.read} screenshot${b.read === 1 ? '' : 's'}: ${b.saved} saved, ${b.review} to check, ${b.notShop} not the upgrade shop.`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  } },
+  h('label', { class: 'field', for: 'set-since' }, h('span', { text: 'Also read screenshots taken since (up to 30 days back; already-read ones are skipped)' }), dayIn),
+  btn);
+}
+
 function capturePanel(cap) {
   const ro = readOnly();
   const panel = h('section', { class: 'panel panel-pad' });
@@ -1975,7 +2003,7 @@ function capturePanel(cap) {
         ro ? null : h('button', { type: 'submit', class: 'ghost-btn' }, 'Save port')),
       h('div', { class: 'switch-row' },
         h('div', {}, h('label', { for: 'set-shots' }, h('strong', { text: 'Read upgrade-shop screenshots' })),
-          h('p', { id: 'set-shots-help', text: 'Off by default. Reads new screenshots in the folder below with Windows\' built-in OCR and saves the part, price, effect and PI to the Parts data page. Only screenshots taken after you switch it on; they are never moved or deleted.' }),
+          h('p', { id: 'set-shots-help', text: 'Off by default. Reads new screenshots in the folder below with Windows\' built-in OCR and saves the part, price, effect and PI to the Parts data page. Only screenshots taken after you switch it on, or since the date you pick below; they are never moved or deleted.' }),
           h('p', { class: 'status-line', text: screenshotLine(c.screenshots) })),
         h('span', { class: 'switch' }, shotToggle, h('i'))),
       h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); put({ screenshots: { folder: folderIn.value } }, (n) => `Screenshot folder: ${n.screenshots.folder || 'none'}.`); } },
@@ -1983,7 +2011,8 @@ function capturePanel(cap) {
         ro ? null : h('button', { type: 'submit', class: 'ghost-btn' }, 'Save folder'),
         ro || !c.screenshots.watching ? null : h('button', { type: 'button', class: 'ghost-btn', onclick: async () => {
           try { const n = await api('/api/capture/scan', { method: 'POST' }); draw(n); toast('Folder checked.'); } catch (e) { toast(e.message, true); }
-        } }, icon('reset'), 'Check now')));
+        } }, icon('reset'), 'Check now')),
+      ro || c.screenshots.ocr === 'unavailable' ? null : backfillForm(c, draw));
   };
   draw(cap);
   return panel;
