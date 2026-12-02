@@ -11,11 +11,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  validateRealPi, buildFingerprint, sameFingerprint, realPiState, makeRealPi, applyRealPi, draftWithRealPi,
+  validateRealPi, buildFingerprint, sameFingerprint, realPiState, makeRealPi, applyRealPi, draftWithRealPi, lockInPi, draftAtLockIn,
   checkChoiceReal, telemetryOffer, gapLine, fittedList, makePair, addPair, pairsByCar, TELEMETRY_WINDOW_MS,
 } from '../lib/realpi.mjs';
 import { computeBuild, checkChoice, lockProblem, resolveOptions, normaliseChoices, stockChoices, cheapestBuild } from '../lib/garage.mjs';
 import { matsumiRunFor, loadBoard } from '../lib/matsumi.mjs';
+import { earnedAchievements } from '../lib/achievements.mjs';
+import { classForPi } from '../lib/classes.mjs';
 import { Store } from '../lib/store.mjs';
 import { Capture } from '../lib/capture.mjs';
 import { TelemetryRecorder } from '../lib/telemetry-udp.mjs';
@@ -246,6 +248,48 @@ test('a draft shows the game\'s PI everywhere: class, Matsumi log, achievements 
   assert.equal(matsumiRunFor(d).pi, build.pi);
 });
 
+test('scoring uses the PI known at lock-in: a later real PI is shown but can\'t change class or trophies (js-spec-idm#94)', () => {
+  // Garage's 785 S1, 15 under the 800 cap: no "PI miser" (it needs 20+ left).
+  const choices = cheapestBuild(CAR, 785, 800).choices;
+  const build = computeBuild(CAR, choices, LIMITS);
+  assert.equal(build.pi, 785);
+  const base = {
+    id: 'd1', mode: 'free', game: 'stock', date: '2026-12-02', createdAt: '2026-12-02T12:00:00.000Z', car: CAR, choices: build.choices, build,
+    budget: LIMITS.budget, cap: { cls: 'S1', pi: 800, min: 701, label: 'S1 800' }, prediction: { ms: 140_000, bandMs: 2000 },
+  };
+  const score = { beat: true, inBand: false, deltaMs: -5000 };
+  const earned = (draft) => earnedAchievements({ draft, score, realMs: 135_000, board: {}, streak: 1, priorResults: 1 });
+
+  // Locked in on Garage's number, then the game's 690 (A) typed onto the draft afterwards.
+  const later = { ...base, lockInPi: { pi: 785, cls: 'S1', source: 'garage', at: null }, realPi: record(CAR, build.choices, 690, { at: '2026-12-02T12:05:00.000Z' }) };
+  assert.equal(draftWithRealPi(later).build.piClass, 'A', 'still shown on the draft');
+  assert.ok(earned(draftWithRealPi(later)).includes('pi-miser'), 'scored with the later number it would earn a trophy');
+  assert.deepEqual(lockInPi(later), { pi: 785, cls: 'S1', source: 'garage', at: null });
+  const scored = draftAtLockIn(later);
+  assert.equal(scored.build.pi, 785);
+  assert.equal(scored.build.piClass, 'S1');
+  assert.ok(!earned(scored).includes('pi-miser'));
+  assert.deepEqual(earned(scored), earned(base));
+
+  // Locked in on the game's 803 (S2), then 790 (S1) set on the draft: still scored at 803.
+  const game = { ...base, lockInPi: { pi: 803, cls: 'S2', source: 'game', at: AT }, realPi: record(CAR, build.choices, 790) };
+  assert.deepEqual(lockInPi(game), { pi: 803, cls: 'S2', source: 'game', at: AT });
+  assert.equal(draftAtLockIn(game).build.piClass, 'S2');
+  assert.equal(draftAtLockIn(game).build.pi, 803);
+  assert.equal(draftAtLockIn(game).build.predictedPi, 785, 'Garage\'s figure stays beside it');
+  // A saved lock-in PI that makes no sense counts as Garage's.
+  assert.equal(lockInPi({ ...base, lockInPi: { pi: 5000, source: 'game' } }).source, 'garage');
+  assert.equal(lockInPi(base).source, 'garage', 'no reading at all');
+
+  // Drafts locked in before lockInPi was saved: a reading from before the draft was made went with
+  // it at lock-in and counts; one from after doesn't.
+  const old = (at) => ({ ...base, realPi: record(CAR, build.choices, 803, { at }) });
+  assert.deepEqual(lockInPi(old('2026-12-02T11:59:00.000Z')), { pi: 803, cls: 'S2', source: 'game', at: '2026-12-02T11:59:00.000Z' });
+  assert.equal(lockInPi(old('2026-12-02T12:01:00.000Z')).source, 'garage');
+  assert.equal(draftAtLockIn(old('2026-12-02T12:01:00.000Z')).build.piClass, 'S1');
+  assert.equal(lockInPi({ ...old('2026-12-02T11:59:00.000Z'), createdAt: undefined }).source, 'garage');
+});
+
 // ---------- Data Out: offered, never filled in ----------
 
 test('telemetry offer: this car, seen in the last 10 minutes, its class or one either side', () => {
@@ -431,6 +475,7 @@ test('lock-in: a current reading inside the window moves onto the draft, which s
   assert.equal(d.realPi.predictedPi, plan.pi);
   assert.equal(d.realPi.draftId, d.id);
   assert.equal(d.build.pi, plan.pi, 'the draft keeps Garage\'s build; the game\'s number sits beside it');
+  assert.deepEqual(d.lockInPi, { pi: real, cls: classForPi(real), source: 'game', at: set.json.bench.at }, 'the PI it will be scored with');
   assert.equal(g.store.bench, null, 'the build screen\'s reading moved onto the draft');
   assert.equal(draftWithRealPi(d).build.pi, real);
   // The phone can see it, not change it.
@@ -538,4 +583,90 @@ test('telemetry: "use the game\'s PI" is offered only for this car, a matching c
   // A fresh drive brings it back.
   await g.drive(757, 0);
   assert.equal((await req(port, q())).json.offer.pi, 757);
+});
+
+// ---------- js-spec-idm#94: scored with the lock-in PI; the reading re-checked inside the write ----------
+
+test('a real PI set on a draft after lock-in is shown, but the result is scored with the PI known at lock-in', async (t) => {
+  const g = await makeGarage(t);
+  const twin = await makeGarage(t); // the same draft with no later number, for comparison
+  const { port, PC, plan, car } = g;
+  const lockedCls = classForPi(plan.pi);
+  const laterPi = plan.pi <= 898 ? plan.pi + 101 : plan.pi - 101;
+  assert.notEqual(classForPi(laterPi), lockedCls, 'the later number is another class');
+
+  const lockBody = { mode: 'free', seed: g.deal.seed, car: car.car, choices: plan.choices };
+  const d = (await req(port, '/api/drafts', { method: 'POST', headers: PC, body: lockBody })).json.draft;
+  assert.deepEqual(d.lockInPi, { pi: plan.pi, cls: lockedCls, source: 'garage', at: null });
+  const set = await req(port, `/api/drafts/${d.id}/real-pi`, { method: 'PUT', headers: PC, body: { pi: laterPi } });
+  assert.equal(set.status, 200, set.text);
+  assert.equal(draftWithRealPi(set.json.draft).build.piClass, classForPi(laterPi), 'shown on the draft');
+  assert.deepEqual(set.json.draft.lockInPi, d.lockInPi, 'setting it doesn\'t change the lock-in PI');
+
+  const res = await req(port, `/api/drafts/${d.id}/result`, { method: 'POST', headers: PC, body: { time: '2:20.000' } });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.draft.result.placement.cls, lockedCls, 'the board slot is the lock-in class');
+  assert.equal(res.json.draft.realPi.pi, laterPi, 'still shown after the result');
+
+  const td = (await req(twin.port, '/api/drafts', { method: 'POST', headers: twin.PC, body: lockBody })).json.draft;
+  const tres = await req(twin.port, `/api/drafts/${td.id}/result`, { method: 'POST', headers: twin.PC, body: { time: '2:20.000' } });
+  assert.equal(tres.status, 200, tres.text);
+  assert.deepEqual(res.json.draft.result.placement, tres.json.draft.result.placement);
+  assert.deepEqual(res.json.draft.result.achievements, tres.json.draft.result.achievements);
+  assert.deepEqual(res.json.fresh, tres.json.fresh);
+
+  // Locked in with the game's number, then replaced on the draft by another class: scored with the game's lock-in number.
+  const real = car.target.pi - 1;
+  const bench = await req(port, '/api/real-pi', { method: 'PUT', headers: PC, body: g.benchBody(plan.choices, real) });
+  const d2 = (await req(port, '/api/drafts', { method: 'POST', headers: PC, body: { ...lockBody, realPiAt: bench.json.bench.at } })).json.draft;
+  assert.equal(d2.lockInPi.source, 'game');
+  const other = classForPi(real) === classForPi(real + 101) ? real - 101 : real + 101;
+  assert.equal((await req(port, `/api/drafts/${d2.id}/real-pi`, { method: 'PUT', headers: PC, body: { pi: other } })).status, 200);
+  const res2 = await req(port, `/api/drafts/${d2.id}/result`, { method: 'POST', headers: PC, body: { time: '2:20.000' } });
+  assert.equal(res2.status, 200, res2.text);
+  assert.equal(res2.json.draft.result.placement.cls, classForPi(real));
+});
+
+test('lock-in: a reading marked stale, cleared or replaced after the check but before the write is never attached', async (t) => {
+  const g = await makeGarage(t);
+  const { port, PC, plan, car, store } = g;
+  const real = car.target.pi - 1;
+  const lockBody = { mode: 'free', seed: g.deal.seed, car: car.car, choices: plan.choices };
+  // A write that lands between the route's check and its addDraft: queued just before it, so it
+  // runs first inside the store's write queue, exactly like a "stale" request arriving meanwhile.
+  const addDraft = store.addDraft.bind(store);
+  let sneak = null;
+  let sneaked = null;
+  store.addDraft = (draft, check) => {
+    if (sneak) { sneaked = sneak(); sneak = null; }
+    return addDraft(draft, check);
+  };
+  const cases = {
+    stale: (at) => store.markBenchStale(at),
+    cleared: () => store.clearRealPi(),
+    replaced: () => store.setRealPi({ record: { ...store.bench, pi: real - 1, gap: real - 1 - plan.pi, pairId: 'a-newer-reading' } }),
+  };
+  for (const [name, write] of Object.entries(cases)) {
+    const set = await req(port, '/api/real-pi', { method: 'PUT', headers: PC, body: g.benchBody(plan.choices, real) });
+    assert.equal(set.status, 200, set.text);
+    assert.equal(realPiState(store.bench, car, plan.choices), 'current', name);
+    sneak = () => write(set.json.bench.at);
+    const lock = await req(port, '/api/drafts', { method: 'POST', headers: PC, body: { ...lockBody, realPiAt: set.json.bench.at } });
+    await sneaked;
+    assert.equal(lock.status, 409, `${name}: ${lock.text}`);
+    assert.match(lock.json.error, /changed while it was being locked in/, name);
+    assert.equal(store.drafts.length, 0, `${name}: nothing saved`);
+    if (name === 'stale') assert.ok(store.bench.staleAt, 'the stale mark stuck, on the build screen');
+  }
+  // The newer reading is still on the build screen: nothing was moved off it.
+  assert.equal(store.bench.pairId, 'a-newer-reading');
+
+  // With nothing landing in between, the same lock-in goes through and takes the reading along.
+  const set = await req(port, '/api/real-pi', { method: 'PUT', headers: PC, body: g.benchBody(plan.choices, real) });
+  const lock = await req(port, '/api/drafts', { method: 'POST', headers: PC, body: { ...lockBody, realPiAt: set.json.bench.at } });
+  assert.equal(lock.status, 201, lock.text);
+  assert.equal(lock.json.draft.realPi.pi, real);
+  assert.equal(lock.json.draft.realPi.pairId, set.json.bench.pairId);
+  assert.equal(lock.json.draft.realPi.staleAt, null);
+  assert.equal(store.bench, null);
 });

@@ -20,7 +20,7 @@ import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, DEFAULT_MATSUMI
 import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 import { Capture } from './lib/capture.mjs';
-import { validateRealPi, makeRealPi, makePair, realPiState, applyRealPi, draftWithRealPi, telemetryOffer, pairsByCar, REAL_PI_SOURCES, TELEMETRY_WINDOW_MS } from './lib/realpi.mjs';
+import { validateRealPi, makeRealPi, makePair, realPiState, applyRealPi, draftWithRealPi, draftAtLockIn, telemetryOffer, pairsByCar, REAL_PI_SOURCES, TELEMETRY_WINDOW_MS } from './lib/realpi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 256 * 1024;
@@ -494,15 +494,22 @@ export function createServer({
           build,
           prediction,
           placement: placement(b.runs, prediction.ms, shown.piClass),
+          // The PI the result is scored with, fixed now like the predicted time (js-spec-idm#94).
+          lockInPi: { pi: shown.pi, cls: shown.piClass, source: realPi ? 'game' : 'garage', at: realPi ? realPi.at : null },
           result: null,
           matsumi: null,
         };
-        if (realPi) draft.realPi = { ...realPi, draftId: draft.id };
-        // Checked again inside the write queue: two lock-ins sent at once can't both be today's daily.
+        // Checked again inside the write queue: two lock-ins sent at once can't both be today's daily,
+        // and the game's reading must still be the same one, not marked stale, cleared or replaced by
+        // a write that landed after the check above.
         const saved = await store.addDraft(draft, (data) => {
           if (mode === 'daily' && data.drafts.some((x) => x.mode === 'daily' && x.date === date && x.game === game)) throw fail('You\'ve already played that daily draft.', 409);
-          // The build screen's real PI moves onto the draft (unless a newer reading replaced it meanwhile).
-          if (realPi && data.bench?.at === realPi.at) data.bench = null;
+          if (!realPi) return;
+          const now = data.bench;
+          if (!now || now.at !== realPi.at || now.pairId !== realPi.pairId || now.staleAt) throw fail('The game\'s PI for this build changed while it was being locked in. Check it and lock in again.', 409);
+          // The build screen's real PI moves onto the draft.
+          draft.realPi = { ...now, draftId: draft.id };
+          data.bench = null;
         });
         return send(res, 201, { draft: saved });
       }
@@ -563,11 +570,13 @@ export function createServer({
           d.result = { at, date: today(), realMs, ...score };
           const streak = streaks(live(data.drafts)).current;
           const runs = b.available ? b.runs : [];
-          const shown = draftWithRealPi(d); // the game's PI and class, when the draft has one
-          const place = placement(runs, realMs, shown.build.piClass);
+          // Scored with the PI known at lock-in: a real PI set on the draft afterwards is shown, but
+          // can't move the result into another class's board or trophies (js-spec-idm#94).
+          const scored = draftAtLockIn(d);
+          const place = placement(runs, realMs, scored.build.piClass);
           d.result.placement = place;
           d.result.streak = streak;
-          const earned = earnedAchievements({ draft: shown, score, realMs, board: { recordMs: place.recordMs, classBestMs: place.classBestMs }, streak, priorResults });
+          const earned = earnedAchievements({ draft: scored, score, realMs, board: { recordMs: place.recordMs, classBestMs: place.classBestMs }, streak, priorResults });
           d.result.achievements = earned;
           const fresh = [];
           for (const a of earned) {
