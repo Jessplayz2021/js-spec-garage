@@ -598,7 +598,9 @@ export function createServer({
         if (d.matsumi || loggingNow.has(id)) throw fail('This run is already on your Matsumi board.', 409);
         loggingNow.add(id);
         try {
-          const { run, sent } = await logRun(draftWithRealPi(d), { url: matsumiUrl }); // the board gets the game's PI when there is one
+          // The PI known at lock-in, the same one the result was scored with, so Matsumi's board and
+          // Garage's always agree; a real PI set on the draft later is for information (js-spec-idm#94).
+          const { run, sent } = await logRun(draftAtLockIn(d), { url: matsumiUrl });
           const updated = await store.updateDraft(id, (x) => {
             x.matsumi = { at: new Date().toISOString(), runId: run?.id ?? null };
             return structuredClone(x);
