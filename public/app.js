@@ -1118,7 +1118,7 @@ async function renderDraft(root, r) {
   const body = h('div');
   root.replaceChildren(stepper(r.tab, d.id), head, body);
   if (r.tab === 'tune') return renderTune(body, d);
-  if (r.tab === 'run') return renderRun(body, d);
+  if (r.tab === 'run') return renderRun(body, d, raw);
   return renderPredict(body, d, raw);
 }
 
@@ -1146,8 +1146,8 @@ function draftRealPiPanel(d, raw) {
   const lock = lockInPi(raw);
   const fromLockIn = rec && lock.source === 'game' && lock.at === rec.at && lock.pi === rec.pi;
   const uses = fromLockIn
-    ? 'The class, cap check and board slot use it'
-    : `Shown for information: the board slot and trophies use the PI at lock-in (${lock.source === 'game' ? 'the game\'s' : 'Garage\'s'} ${lock.cls} ${lock.pi})`;
+    ? 'The class, cap check, board slot and Matsumi log use it'
+    : `Shown for information: the board slot, trophies and Matsumi log use the PI at lock-in (${lock.source === 'game' ? 'the game\'s' : 'Garage\'s'} ${lock.cls} ${lock.pi})`;
   const draw = (offer) => fill(el,
     h('span', { class: 'panel-kicker', text: 'REAL PI (FROM THE GAME)' }),
     rec ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. ${uses}; the time was predicted at Garage's ${rec.predictedPi}.` }))
@@ -1343,7 +1343,7 @@ function sheetText(d, sheet, inputsText) {
   return lines.join('\n');
 }
 
-function renderRun(root, d) {
+function renderRun(root, d, raw = d) {
   if (!d.result) return renderRunForm(root, d);
   const r = d.result;
   const animate = state.justResult === d.id;
@@ -1374,7 +1374,8 @@ function renderRun(root, d) {
   else {
     matsumi = h('div', { class: 'matsumi-box' },
       h('strong', { text: 'Optional: put this run on your Matsumi board' }),
-      `Sends ${d.car.car}, ${d.build.piClass} ${d.build.pi}, ${formatTime(r.realMs)}, ${d.build.drivetrain}, status "JS Garage draft". Nothing is sent until you click.`,
+      // What's sent: the PI known at lock-in, as the result was scored (js-spec-idm#94).
+      `Sends ${d.car.car}, ${lockInPi(raw).cls} ${lockInPi(raw).pi}, ${formatTime(r.realMs)}, ${d.build.drivetrain}, status "JS Garage draft". Nothing is sent until you click.`,
       h('div', {}, h('button', { type: 'button', class: 'ghost-btn', id: 'log-matsumi', onclick: () => logToMatsumi(d) }, icon('upload'), 'Also log this run to Matsumi')));
   }
 

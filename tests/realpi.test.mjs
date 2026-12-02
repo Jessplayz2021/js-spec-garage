@@ -230,7 +230,7 @@ test('cap checks for further changes use the game\'s PI plus the part\'s predict
   assert.deepEqual(checkChoiceReal(CAR, choices, 'engine', 'race', poor, high, 'current'), checkChoice(CAR, choices, 'engine', 'race', poor));
 });
 
-test('a draft shows the game\'s PI everywhere: class, Matsumi log, achievements input', () => {
+test('a draft shows the game\'s PI wherever it\'s displayed: class, PI, Garage\'s figure beside it', () => {
   const choices = { engine: 'race' };
   const build = computeBuild(CAR, choices, LIMITS);
   const d = {
@@ -243,9 +243,6 @@ test('a draft shows the game\'s PI everywhere: class, Matsumi log, achievements 
   assert.equal(shown.realPiState, 'current');
   assert.equal(shown.build.pi, build.pi + 4);
   assert.equal(shown.build.predictedPi, build.pi);
-  assert.equal(matsumiRunFor(shown).pi, build.pi + 4);
-  assert.equal(matsumiRunFor(shown).class, shown.build.piClass);
-  assert.equal(matsumiRunFor(d).pi, build.pi);
 });
 
 test('scoring uses the PI known at lock-in: a later real PI is shown but can\'t change class or trophies (js-spec-idm#94)', () => {
@@ -256,6 +253,7 @@ test('scoring uses the PI known at lock-in: a later real PI is shown but can\'t 
   const base = {
     id: 'd1', mode: 'free', game: 'stock', date: '2026-12-02', createdAt: '2026-12-02T12:00:00.000Z', car: CAR, choices: build.choices, build,
     budget: LIMITS.budget, cap: { cls: 'S1', pi: 800, min: 701, label: 'S1 800' }, prediction: { ms: 140_000, bandMs: 2000 },
+    result: { realMs: 135_000, date: '2026-12-02' },
   };
   const score = { beat: true, inBand: false, deltaMs: -5000 };
   const earned = (draft) => earnedAchievements({ draft, score, realMs: 135_000, board: {}, streak: 1, priorResults: 1 });
@@ -270,6 +268,11 @@ test('scoring uses the PI known at lock-in: a later real PI is shown but can\'t 
   assert.equal(scored.build.piClass, 'S1');
   assert.ok(!earned(scored).includes('pi-miser'));
   assert.deepEqual(earned(scored), earned(base));
+  // ...and Matsumi gets the same lock-in number, not the later one.
+  assert.equal(matsumiRunFor(draftWithRealPi(later)).class, 'A');
+  assert.equal(matsumiRunFor(scored).pi, 785);
+  assert.equal(matsumiRunFor(scored).class, 'S1');
+  assert.deepEqual(matsumiRunFor(scored), matsumiRunFor(base));
 
   // Locked in on the game's 803 (S2), then 790 (S1) set on the draft: still scored at 803.
   const game = { ...base, lockInPi: { pi: 803, cls: 'S2', source: 'game', at: AT }, realPi: record(CAR, build.choices, 790) };
@@ -277,6 +280,8 @@ test('scoring uses the PI known at lock-in: a later real PI is shown but can\'t 
   assert.equal(draftAtLockIn(game).build.piClass, 'S2');
   assert.equal(draftAtLockIn(game).build.pi, 803);
   assert.equal(draftAtLockIn(game).build.predictedPi, 785, 'Garage\'s figure stays beside it');
+  assert.equal(matsumiRunFor(draftAtLockIn(game)).pi, 803);
+  assert.equal(matsumiRunFor(draftAtLockIn(game)).class, 'S2');
   // A saved lock-in PI that makes no sense counts as Garage's.
   assert.equal(lockInPi({ ...base, lockInPi: { pi: 5000, source: 'game' } }).source, 'garage');
   assert.equal(lockInPi(base).source, 'garage', 'no reading at all');
@@ -369,8 +374,25 @@ function req(port, urlPath, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
+/** A local stand-in for Matsumi's POST /api/runs on 127.0.0.1, keeping every body it's sent. */
+async function fakeMatsumi(t) {
+  const received = [];
+  const srv = http.createServer(async (rq, rs) => {
+    const chunks = [];
+    for await (const c of rq) chunks.push(c);
+    if (rq.method !== 'POST' || rq.url !== '/api/runs' || rq.headers['x-matsumi'] !== '1') { rs.writeHead(404); rs.end('{}'); return; }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push(body);
+    rs.writeHead(201, { 'content-type': 'application/json' });
+    rs.end(JSON.stringify({ run: { id: `m${received.length}`, ...body } }));
+  });
+  const port = await new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
+  t.after(() => new Promise((r) => srv.close(r)));
+  return { url: `http://127.0.0.1:${port}`, received };
+}
+
 /** A Garage on the fixture board (read from its file: no Matsumi), with capture and a phone. */
-async function makeGarage(t) {
+async function makeGarage(t, { matsumiUrl } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-realpi-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const store = await new Store(path.join(dir, 'garage.json')).load();
@@ -380,7 +402,7 @@ async function makeGarage(t) {
   const capture = await new Capture({ dataDir: dir, store, platform: 'linux', home: dir, now: () => clock.now, recorder }).load();
   const board = createBoard(() => loadBoard({ url: '', file: FIXTURE }), { ttlMs: 0 });
   const remote = parseRemote({ hosts: ['pc.tailnet.ts.net'], allowedLogins: ['me@example.com'] });
-  const srv = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, capture, fh6File: path.join(dir, 'fh6-cars.json'), today: () => '2026-12-02' });
+  const srv = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, capture, fh6File: path.join(dir, 'fh6-cars.json'), today: () => '2026-12-02', ...(matsumiUrl ? { matsumiUrl } : {}) });
   const port = await new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
   t.after(async () => { await capture.stop(); await new Promise((r) => srv.close(r)); });
   const PC = { 'x-garage': '1' };
@@ -587,9 +609,12 @@ test('telemetry: "use the game\'s PI" is offered only for this car, a matching c
 
 // ---------- js-spec-idm#94: scored with the lock-in PI; the reading re-checked inside the write ----------
 
-test('a real PI set on a draft after lock-in is shown, but the result is scored with the PI known at lock-in', async (t) => {
-  const g = await makeGarage(t);
-  const twin = await makeGarage(t); // the same draft with no later number, for comparison
+test('a real PI set on a draft after lock-in is shown, but the result is scored and logged to Matsumi with the PI known at lock-in', async (t) => {
+  const m = await fakeMatsumi(t);
+  const g = await makeGarage(t, { matsumiUrl: m.url });
+  const twin = await makeGarage(t, { matsumiUrl: m.url }); // the same draft with no later number, for comparison
+  await g.store.updateSettings({ matsumiLogging: true });
+  await twin.store.updateSettings({ matsumiLogging: true });
   const { port, PC, plan, car } = g;
   const lockedCls = classForPi(plan.pi);
   const laterPi = plan.pi <= 898 ? plan.pi + 101 : plan.pi - 101;
@@ -615,6 +640,17 @@ test('a real PI set on a draft after lock-in is shown, but the result is scored 
   assert.deepEqual(res.json.draft.result.achievements, tres.json.draft.result.achievements);
   assert.deepEqual(res.json.fresh, tres.json.fresh);
 
+  // Logged to Matsumi: the lock-in PI and class, exactly what the twin sends, not the later number.
+  const logged = await req(port, `/api/drafts/${d.id}/matsumi`, { method: 'POST', headers: PC });
+  assert.equal(logged.status, 201, logged.text);
+  assert.equal(logged.json.sent.pi, plan.pi);
+  assert.equal(logged.json.sent.class, lockedCls);
+  const tlogged = await req(twin.port, `/api/drafts/${td.id}/matsumi`, { method: 'POST', headers: twin.PC });
+  assert.equal(tlogged.status, 201, tlogged.text);
+  assert.deepEqual(m.received, [logged.json.sent, tlogged.json.sent]);
+  assert.deepEqual(m.received[0], m.received[1]);
+  assert.equal((await req(port, `/api/drafts/${d.id}`)).json.draft.realPi.pi, laterPi, 'the later number is still on the draft');
+
   // Locked in with the game's number, then replaced on the draft by another class: scored with the game's lock-in number.
   const real = car.target.pi - 1;
   const bench = await req(port, '/api/real-pi', { method: 'PUT', headers: PC, body: g.benchBody(plan.choices, real) });
@@ -625,6 +661,10 @@ test('a real PI set on a draft after lock-in is shown, but the result is scored 
   const res2 = await req(port, `/api/drafts/${d2.id}/result`, { method: 'POST', headers: PC, body: { time: '2:20.000' } });
   assert.equal(res2.status, 200, res2.text);
   assert.equal(res2.json.draft.result.placement.cls, classForPi(real));
+  const logged2 = await req(port, `/api/drafts/${d2.id}/matsumi`, { method: 'POST', headers: PC });
+  assert.equal(logged2.status, 201, logged2.text);
+  assert.equal(logged2.json.sent.pi, real);
+  assert.equal(logged2.json.sent.class, classForPi(real));
 });
 
 test('lock-in: a reading marked stale, cleared or replaced after the check but before the write is never attached', async (t) => {
