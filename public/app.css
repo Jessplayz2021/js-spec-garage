@@ -644,3 +644,23 @@ details.table-view .table-wrap { max-height: 320px; overflow: auto; margin-top: 
   .adj-stack td:first-child { font-weight: 700; font-size: 13px; color: var(--text); padding-bottom: 4px; }
   .adj-stack td + td::before { content: attr(data-label); display: block; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: #8e867f; font-weight: 760; margin-bottom: 1px; }
 }
+
+/* The game's own PI for a build (js-spec-idm#90): marked GAME, Garage's figure and the gap beside it.
+   A reading from before the last change is greyed out: it's shown, never used. */
+.tag.game-pi { color: var(--ok); border-color: #3a5a31; margin-left: 6px; }
+.pi-game { display: inline-flex; align-items: center; }
+.game-word { font-size: 9.5px; letter-spacing: 0.12em; color: var(--ok); font-weight: 760; }
+.pi-source { margin-top: 6px; font-size: 11px; color: var(--muted); }
+.pi-source b { color: var(--text); font-weight: 650; }
+.real-pi { display: grid; gap: 8px; }
+.real-pi-now { display: grid; gap: 3px; font-size: 12.5px; }
+.real-pi-now small { font-size: 11px; }
+.real-pi-now.stale { opacity: 0.55; }
+.real-pi-now.stale strong { text-decoration: line-through; text-decoration-thickness: 1px; }
+.real-pi-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.real-pi-input { width: 110px; background: #0f1214; border: 1px solid #3a4044; border-radius: 7px; padding: 8px 10px; font-size: 13px; color: var(--text); font-family: var(--mono); }
+.real-pi-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.real-pi-offer { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.real-pi-offer small { font-size: 11px; }
+.pairs-table tr.cleared td { opacity: 0.5; }
+.pairs-table td.parts-fitted { white-space: normal; min-width: 220px; font-size: 11.5px; }

@@ -20,6 +20,7 @@ import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, DEFAULT_MATSUMI
 import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 import { Capture } from './lib/capture.mjs';
+import { validateRealPi, makeRealPi, makePair, realPiState, applyRealPi, draftWithRealPi, telemetryOffer, pairsByCar, REAL_PI_SOURCES, TELEMETRY_WINDOW_MS } from './lib/realpi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 256 * 1024;
@@ -42,6 +43,7 @@ const STATIC = {
   '/lib/achievements.mjs': ['lib/achievements.mjs', JS],
   '/lib/stockspecs.mjs': ['lib/stockspecs.mjs', JS],
   '/lib/links.mjs': ['lib/links.mjs', JS],
+  '/lib/realpi.mjs': ['lib/realpi.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
@@ -204,6 +206,64 @@ export function createServer({
     return { game, opts: game === 'stock' ? opts : {} };
   }
 
+  /**
+   * The dealt card a request is about, dealt again on the server from { mode, game, seed, date,
+   * opts, car }, so nothing the page says about the car (its PI, its parts) is taken on trust.
+   * `lockIn` also refuses a daily that has already been played.
+   */
+  async function cardFromInput(input, { lockIn = false } = {}) {
+    const b = await needBoard();
+    const mode = input.mode === 'daily' ? 'daily' : 'free';
+    const { game, opts } = dealOptions((k) => (k === 'game' ? input.game : input.opts?.[k]));
+    let seed;
+    let date = null;
+    if (mode === 'daily') {
+      date = input.date;
+      if (!isDate(date) || date > today()) throw fail('A daily draft needs a valid date that isn\'t in the future.');
+      if (lockIn && dailyPlayed(date, game)) throw fail('You\'ve already played that daily draft.', 409);
+      seed = seedForDaily(date, game);
+    } else {
+      seed = Number(input.seed);
+      if (!isSeed(seed)) throw fail('Seed must be a whole number from 0 to 4294967295.');
+    }
+    let d;
+    try {
+      d = await dealFor(b, { mode, game, seed, date, opts });
+    } catch (err) {
+      throw err.code === 'no-stock-cars' ? fail('That deal no longer works with your stock specs. Deal again.', 409) : err;
+    }
+    const car = d.hand.find((c) => c.key === carKey(input.car));
+    if (!car) throw fail('That car isn\'t in this deal (your Matsumi board or stock specs may have changed). Deal again.', 409);
+    if (car.needsSpecs) throw fail(`Fill in the stock specs for the ${car.car} first.`, 409);
+    return { b, d, car, mode, game, seed, date, opts, limits: limitsFor(d, car) };
+  }
+
+  // ---- the game's own PI for a build (js-spec-idm#90) ----
+
+  const clock = () => (capture ? capture.now() : Date.now());
+  /** "Use the game's PI (803)": a recent Data Out sighting of this car near this class, or null. */
+  const offerFor = (carName, cls) => (capture ? telemetryOffer(capture.recorder.sightings(), { car: carName, cls, now: clock() }) : null);
+
+  /**
+   * Check a real PI from a request and make its record and pair. A telemetry reading must still be
+   * on offer (seen in the last 10 minutes, this car, a matching class) with exactly that PI.
+   */
+  function readRealPi(input, { car, choices, game, build, draftId = null }) {
+    const v = validateRealPi(input);
+    if (!v.ok) throw fail(v.error);
+    const source = input.source === undefined ? 'manual' : input.source;
+    if (!REAL_PI_SOURCES.includes(source)) throw fail('source is manual or telemetry.');
+    if (source === 'telemetry') {
+      const offer = offerFor(car.car, build.piClass);
+      if (!offer || offer.pi !== v.pi) throw fail(`Data Out hasn't seen the ${car.car} at ${v.pi} PI in the last ${TELEMETRY_WINDOW_MS / 60_000} minutes. Type the number in instead.`, 409);
+    }
+    const at = new Date(clock()).toISOString();
+    const pairId = randomUUID();
+    const record = makeRealPi({ car, choices, pi: v.pi, source, at, predictedPi: build.pi, pairId });
+    if (draftId) record.draftId = draftId;
+    return { record, pair: makePair({ id: pairId, car, choices, game, rec: record, draftId }) };
+  }
+
   /** Each game has its own daily seed, so the two dailies aren't the same shuffle. */
   const seedForDaily = (date, game) => (game === 'respec' ? hashString(`js-spec-garage:daily:respec:${date}`) : dailySeed(date));
 
@@ -353,13 +413,41 @@ export function createServer({
       if (route === 'DELETE telemetry/ordinals') return send(res, 200, { removed: await capture.unlinkOrdinal(url.searchParams.get('ordinal')) });
       if (route === 'GET parts') {
         const fh6 = await getFh6();
-        return send(res, 200, { ...capture.partsView({ stockSpecs: store.stockSpecs, fh6Cars: fh6.cars }), status: capture.status(), readOnly: remoteReq });
+        return send(res, 200, { ...capture.partsView({ stockSpecs: store.stockSpecs, fh6Cars: fh6.cars }), piPairs: pairsByCar(store.piPairs), status: capture.status(), readOnly: remoteReq });
       }
       if (route === 'POST parts') return send(res, 201, { observation: await capture.addManual(await readJson(req)) });
       if (method === 'DELETE' && parts[2] === 'review' && parts.length === 4) {
         let id;
         try { id = decodeURIComponent(parts[3]); } catch { throw fail('That screenshot id is not valid.'); }
         return send(res, 200, { dismissed: await capture.dismissReview(id) });
+      }
+      return send(res, 404, { error: 'No such API route.' });
+    }
+
+    // ---- the game's own PI for the build on the build screen (js-spec-idm#90) ----
+    // Anyone allowed in can look; setting, clearing or marking it stale only works from this PC.
+    if (parts[1] === 'real-pi') {
+      const write = method !== 'GET' && method !== 'HEAD';
+      if (write && remoteReq) return send(res, 403, { error: 'Only on the PC: the phone can see the game\'s PI but not change it.', code: 'pc-only' });
+      const route = `${method} ${parts.slice(1).join('/')}`;
+      if (route === 'GET real-pi') {
+        // ?car=&cls= also asks for a Data Out offer for that car near that class.
+        const carName = String(url.searchParams.get('car') ?? '').slice(0, 200);
+        const cls = String(url.searchParams.get('cls') ?? '').toUpperCase();
+        return send(res, 200, { bench: store.bench, offer: carName ? offerFor(carName, cls) : null, readOnly: remoteReq, telemetry: !!capture });
+      }
+      if (route === 'PUT real-pi') {
+        const input = await readJson(req);
+        const { car, game, limits } = await cardFromInput(input);
+        const build = computeBuild(car, input.choices, limits);
+        const { record, pair } = readRealPi(input, { car, choices: build.choices, game, build });
+        const out = await store.setRealPi({ record, pair });
+        return send(res, 200, { bench: out.record, pair });
+      }
+      if (route === 'DELETE real-pi') return send(res, 200, await store.clearRealPi());
+      if (route === 'POST real-pi/stale') {
+        const input = await readJson(req);
+        return send(res, 200, { bench: await store.markBenchStale(typeof input.at === 'string' ? input.at : null) });
       }
       return send(res, 404, { error: 'No such API route.' });
     }
@@ -377,34 +465,16 @@ export function createServer({
       }
       if (method === 'POST') {
         const input = await readJson(req);
-        const b = await needBoard();
-        const mode = input.mode === 'daily' ? 'daily' : 'free';
-        const { game, opts } = dealOptions((k) => (k === 'game' ? input.game : input.opts?.[k]));
-        let seed;
-        let date = null;
-        if (mode === 'daily') {
-          date = input.date;
-          if (!isDate(date) || date > today()) throw fail('A daily draft needs a valid date that isn\'t in the future.');
-          if (dailyPlayed(date, game)) throw fail('You\'ve already played that daily draft.', 409);
-          seed = seedForDaily(date, game);
-        } else {
-          seed = Number(input.seed);
-          if (!isSeed(seed)) throw fail('Seed must be a whole number from 0 to 4294967295.');
-        }
-        let d;
-        try {
-          d = await dealFor(b, { mode, game, seed, date, opts });
-        } catch (err) {
-          throw err.code === 'no-stock-cars' ? fail('That deal no longer works with your stock specs. Deal again.', 409) : err;
-        }
-        const car = d.hand.find((c) => c.key === carKey(input.car));
-        if (!car) throw fail('That car isn\'t in this deal (your Matsumi board or stock specs may have changed). Deal again.', 409);
-        if (car.needsSpecs) throw fail(`Fill in the stock specs for the ${car.car} first.`, 409);
-        const limits = limitsFor(d, car);
+        const { b, d, car, mode, game, seed, date, opts, limits } = await cardFromInput(input, { lockIn: true });
         if (game === 'stock' && car.basePi >= limits.capPi) throw fail(`The ${car.car} is already ${car.basePi} PI stock, at or over the ${d.cap.label} cap. Pick another car.`, 409);
         const build = computeBuild(car, input.choices, limits);
-        const problem = lockProblem(build, car.target ?? null);
-        if (problem) throw fail(`That build can't be locked in: ${problem}`);
+        // The game's PI for this build, when the page showed it as current (it sends the reading's
+        // time) and it still is: then the cap and the class are checked against the game's number.
+        const bench = store.bench;
+        const realPi = bench && typeof input.realPiAt === 'string' && input.realPiAt === bench.at && realPiState(bench, car, build.choices) === 'current' ? bench : null;
+        const shown = applyRealPi(build, realPi, realPi ? 'current' : 'none');
+        const problem = lockProblem(shown, car.target ?? null);
+        if (problem) throw fail(`That build can't be locked in: ${realPi ? `the game says ${realPi.pi}. ` : ''}${problem}`);
         const prediction = game === 'respec'
           ? predictRespec(b.model, build, computeBuild(car, car.fitted), car.realMs)
           : predict(b.model, build);
@@ -423,13 +493,16 @@ export function createServer({
           choices: build.choices,
           build,
           prediction,
-          placement: placement(b.runs, prediction.ms, build.piClass),
+          placement: placement(b.runs, prediction.ms, shown.piClass),
           result: null,
           matsumi: null,
         };
+        if (realPi) draft.realPi = { ...realPi, draftId: draft.id };
         // Checked again inside the write queue: two lock-ins sent at once can't both be today's daily.
         const saved = await store.addDraft(draft, (data) => {
           if (mode === 'daily' && data.drafts.some((x) => x.mode === 'daily' && x.date === date && x.game === game)) throw fail('You\'ve already played that daily draft.', 409);
+          // The build screen's real PI moves onto the draft (unless a newer reading replaced it meanwhile).
+          if (realPi && data.bench?.at === realPi.at) data.bench = null;
         });
         return send(res, 201, { draft: saved });
       }
@@ -449,9 +522,22 @@ export function createServer({
         }
       }
 
-      if (parts.length === 4 && parts[3] === 'tune' && method === 'GET') {
+      // The game's PI for a locked-in draft: PC only to set or clear. Its parts can't change any more,
+      // so it stays current; its time prediction stays the one made at lock-in.
+      if (parts.length === 4 && parts[3] === 'real-pi' && (method === 'PUT' || method === 'DELETE')) {
+        if (remoteReq) return send(res, 403, { error: 'Only on the PC: the phone can see the game\'s PI but not change it.', code: 'pc-only' });
+        if (method === 'DELETE') return send(res, 200, await store.clearRealPi(id));
         const d = store.get(id);
         if (!d) return send(res, 404, { error: 'That draft no longer exists.' });
+        const { record, pair } = readRealPi(await readJson(req), { car: d.car, choices: d.choices, game: d.game ?? null, build: d.build, draftId: d.id });
+        const out = await store.setRealPi({ draftId: d.id, record, pair });
+        return send(res, 200, { draft: out.draft, pair });
+      }
+
+      if (parts.length === 4 && parts[3] === 'tune' && method === 'GET') {
+        const found = store.get(id);
+        if (!found) return send(res, 404, { error: 'That draft no longer exists.' });
+        const d = draftWithRealPi(found); // Tune gets the game's class when the draft has one
         // `input` is the car in Tune's own shape: the page puts it in the "Open in Tune" link (?car=),
         // so it's sent even when Tune's maths file isn't here.
         const input = tuneInputFor(d);
@@ -477,10 +563,11 @@ export function createServer({
           d.result = { at, date: today(), realMs, ...score };
           const streak = streaks(live(data.drafts)).current;
           const runs = b.available ? b.runs : [];
-          const place = placement(runs, realMs, d.build.piClass);
+          const shown = draftWithRealPi(d); // the game's PI and class, when the draft has one
+          const place = placement(runs, realMs, shown.build.piClass);
           d.result.placement = place;
           d.result.streak = streak;
-          const earned = earnedAchievements({ draft: d, score, realMs, board: { recordMs: place.recordMs, classBestMs: place.classBestMs }, streak, priorResults });
+          const earned = earnedAchievements({ draft: shown, score, realMs, board: { recordMs: place.recordMs, classBestMs: place.classBestMs }, streak, priorResults });
           d.result.achievements = earned;
           const fresh = [];
           for (const a of earned) {
@@ -502,7 +589,7 @@ export function createServer({
         if (d.matsumi || loggingNow.has(id)) throw fail('This run is already on your Matsumi board.', 409);
         loggingNow.add(id);
         try {
-          const { run, sent } = await logRun(d, { url: matsumiUrl });
+          const { run, sent } = await logRun(draftWithRealPi(d), { url: matsumiUrl }); // the board gets the game's PI when there is one
           const updated = await store.updateDraft(id, (x) => {
             x.matsumi = { at: new Date().toISOString(), runId: run?.id ?? null };
             return structuredClone(x);

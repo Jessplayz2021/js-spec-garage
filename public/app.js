@@ -1,12 +1,13 @@
 // JS SPEC // GARAGE DRAFT - browser app. No framework, no build step.
 // Everything is built with createElement/textContent. There is no innerHTML anywhere, so
 // nothing from your board (car names) or typed in can ever be read as markup.
-import { resolveOptions, computeBuild, checkChoice, stockChoices, startChoices, limitsFor, lockProblem, partCost, aspirationLabel, JS_SPEC } from '/lib/garage.mjs';
+import { resolveOptions, computeBuild, stockChoices, startChoices, limitsFor, lockProblem, partCost, aspirationLabel, JS_SPEC } from '/lib/garage.mjs';
 import { formatTime, parseTime } from '/lib/time.mjs';
 import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achievements.mjs';
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
 import { localAppHref, tuneHref } from '/lib/links.mjs';
+import { realPiState, applyRealPi, draftWithRealPi, checkChoiceReal, gapLine, REAL_PI_MIN, REAL_PI_MAX } from '/lib/realpi.mjs';
 
 // ---------- state ----------
 
@@ -33,6 +34,9 @@ const state = {
   justLocked: null,
   justResult: null,
   busy: false,
+  bench: null, // the game's PI for the build on the build screen (server copy, lib/realpi.mjs)
+  offer: null, // "Use the game's PI (803)": a recent Data Out sighting, or null
+  staleSeen: [], // readings this page has seen go out of date: stale sticks, even on the phone
 };
 
 const VIEWS = {
@@ -96,6 +100,10 @@ function icon(id) {
 }
 
 const classChip = (cls, pi) => h('span', { class: `class-chip c-${cls}` }, pi ? `${cls} ${pi}` : cls);
+/** A build's class chip, marked GAME when its PI is the game's own (Garage's figure and the gap on hover). */
+const piChip = (b) => (b.piSource === 'game'
+  ? h('span', { class: 'pi-game', title: `Game ${b.pi} · Garage said ${b.predictedPi} (${signedPi(b.piGap)})` }, classChip(b.piClass, b.pi), h('span', { class: 'tag game-pi', text: 'GAME' }))
+  : classChip(b.piClass, b.pi));
 
 function dtTag(car) {
   const src = car.drivetrainSource;
@@ -177,7 +185,7 @@ const store = {
   set(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private window or storage blocked: fine */ } },
 };
 function savePlay() {
-  store.set(PLAY_KEY, { phase: state.phase, deal: state.deal, selected: state.selected, choices: state.choices, played: state.played });
+  store.set(PLAY_KEY, { phase: state.phase, deal: state.deal, selected: state.selected, choices: state.choices, played: state.played, staleSeen: state.staleSeen.slice(-20) });
 }
 function loadPlay() {
   const p = store.get(PLAY_KEY);
@@ -189,6 +197,7 @@ function loadPlay() {
   const car = p.deal.hand[state.selected];
   state.choices = car ? { ...startChoices(car), ...(p.choices ?? {}) } : {};
   state.played = p.played ?? null;
+  state.staleSeen = Array.isArray(p.staleSeen) ? p.staleSeen.filter((x) => typeof x === 'string').slice(-20) : [];
   if (state.phase === 'build' && (state.selected < 0 || car?.needsSpecs)) state.phase = 'deal';
 }
 const saveOpts = () => store.set(OPTS_KEY, state.opts);
@@ -503,7 +512,7 @@ function renderLobby(root) {
     kids.push(h('section', { class: 'panel panel-pad' },
       h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'WAITING FOR A REAL RUN' }), h('h2', { text: 'Go set these for real' }))),
       h('div', { class: 'pending-list' }, pending.map((d) => h('div', { class: 'pending' },
-        classChip(d.build.piClass, d.build.pi),
+        piChip(draftWithRealPi(d).build),
         h('div', { class: 'grow' }, h('strong', { text: d.car.car }), h('small', { text: `${GAME_LABEL[d.game] ?? 'Classic'} · ${d.mode === 'daily' ? `daily ${d.date}` : 'free draft'} · predicted ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` })),
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Tune'),
         h('button', { type: 'button', class: 'action-btn', onclick: () => go(`d/${d.id}/run`) }, icon('flag'), 'Log time'))))));
@@ -769,7 +778,9 @@ function renderBuild(root) {
         h('div', { class: 'bar-fill', id: 'pi-fill' }),
         respec ? h('div', { class: 'bar-tick', id: 'pi-tick', title: `The build now: ${car.currentPi}` }) : null),
       respec ? h('div', { class: 'bar-legend' }, h('span', {}, h('i', { class: 'zone' }), `${t.label} window ${t.min}–${t.pi}`), h('span', {}, h('i', { class: 'tick' }), `was ${car.currentPi}`)) : null,
-      h('div', { class: 'meter-foot' }, h('span', { id: 'pi-left' }), h('span', { id: 'pi-sweet' }))),
+      h('div', { class: 'meter-foot' }, h('span', { id: 'pi-left' }), h('span', { id: 'pi-sweet' })),
+      h('div', { class: 'pi-source', id: 'pi-source' })),
+    h('div', { class: 'panel meter real-pi', id: 'real-pi' }),
     h('div', { class: 'panel meter' },
       h('div', { class: 'meter-head' }, h('span', { text: 'BALANCE' }), h('strong', { id: 'rot-text' })),
       h('div', { class: 'balance', id: 'balance', role: 'img' }, h('div', { class: 'balance-track' }), h('div', { class: 'balance-zone', id: 'balance-zone' }), h('div', { class: 'balance-mark', id: 'balance-mark' })),
@@ -801,11 +812,113 @@ function renderBuild(root) {
 
   buildCtx = { car, limits, cats, lastClass: null, respec };
   refreshBuild();
+  loadRealPi();
+}
+
+// ---------- the game's own PI for the build on screen (js-spec-idm#90) ----------
+// The reading lives on the server (PC only to change it). It counts only while the build on screen
+// is exactly the build it was read from; any change makes it stale, and stale sticks.
+
+/** The reading's standing for this build: 'none' | 'other' | 'stale' | 'current'. */
+function benchState(car, choices) {
+  const rec = state.bench;
+  const st = realPiState(rec, car, choices);
+  return st === 'current' && state.staleSeen.includes(rec.at) ? 'stale' : st;
+}
+
+/** The build on screen isn't the one the reading came from (a part, the car, its drivetrain): it's out of date now. */
+function noteBuildChange() {
+  const rec = state.bench;
+  if (!rec || !buildCtx || state.staleSeen.includes(rec.at)) return;
+  if (realPiState(rec, buildCtx.car, state.choices) === 'current') return;
+  state.staleSeen = [...state.staleSeen, rec.at].slice(-20);
+  savePlay();
+  if (!rec.staleAt && !readOnly()) {
+    api('/api/real-pi/stale', { method: 'POST', body: { at: rec.at } }).then((r) => { if (r.bench?.at === state.bench?.at) state.bench = r.bench; }).catch(() => {});
+  }
+}
+
+/** Fetch the reading and any Data Out offer for this car near its predicted class, then redraw. */
+async function loadRealPi() {
+  if (!buildCtx) return;
+  const ctx = buildCtx;
+  const cls = computeBuild(ctx.car, state.choices, ctx.limits).piClass;
+  try {
+    const r = await api(`/api/real-pi?${new URLSearchParams({ car: ctx.car.car, cls })}`);
+    if (buildCtx !== ctx) return; // the page moved on meanwhile
+    state.bench = r.bench;
+    state.offer = r.offer;
+    refreshBuild();
+  } catch { /* the reading is optional: the build works without it */ }
+}
+
+/** Save the game's PI for the build on screen (typed in, or the Data Out offer). */
+async function saveBenchPi(pi, source) {
+  const d = state.deal;
+  const car = d.hand[state.selected];
+  const opts = d.game === 'stock' ? { board: !!d.opts?.includeBoard, type: d.opts?.type ?? '', country: d.opts?.country ?? '', decade: d.opts?.decade ?? '' } : undefined;
+  try {
+    const r = await api('/api/real-pi', { method: 'PUT', body: { mode: d.mode, game: d.game, seed: d.seed, date: d.date, car: car.car, choices: state.choices, opts, pi, source } });
+    state.bench = r.bench;
+    refreshBuild();
+    toast(`Saved: ${gapLine(r.bench)}.`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function clearBenchPi() {
+  try {
+    await api('/api/real-pi', { method: 'DELETE' });
+    state.bench = null;
+    refreshBuild();
+    toast('Real PI cleared. Garage\'s prediction is back in charge.');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/** The small "real PI (from the game)" form: a number, Save, and Clear when there's one to clear. */
+function realPiForm({ onSave, onClear }) {
+  const input = h('input', { type: 'number', inputmode: 'numeric', min: String(REAL_PI_MIN), max: String(REAL_PI_MAX), step: '1', placeholder: 'e.g. 803', 'aria-label': 'Real PI from the game', class: 'real-pi-input' });
+  const form = h('form', { class: 'real-pi-form', onsubmit: (e) => { e.preventDefault(); onSave(input.value.trim()); } },
+    input,
+    h('button', { type: 'submit', class: 'ghost-btn' }, 'Save'),
+    onClear ? h('button', { type: 'button', class: 'link-btn', onclick: onClear }, 'Clear') : null);
+  return form;
+}
+
+/** "Data Out saw it at S2 803 2 min ago" + the one-click button. Never filled in on its own. */
+function offerLine(offer, onUse) {
+  const mins = Math.max(0, Math.round(offer.agoMs / 60_000));
+  return h('div', { class: 'real-pi-offer' },
+    h('button', { type: 'button', class: 'ghost-btn', onclick: onUse }, `Use the game's PI (${offer.pi})`),
+    h('small', { class: 'muted', text: `Data Out saw this car at ${offer.cls} ${offer.pi} ${mins ? `${mins} min ago` : 'just now'}.` }));
+}
+
+/** The panel on the build screen. `pred` is Garage's build, `st` the reading's standing. */
+function drawBenchPanel(pred, st) {
+  const el = $('#real-pi');
+  if (!el) return;
+  const rec = state.bench;
+  const ro = readOnly();
+  const mine = st === 'current' || st === 'stale' ? rec : null;
+  const offer = state.offer && !(st === 'current' && state.offer.pi === rec.pi) ? state.offer : null;
+  fill(el,
+    h('div', { class: 'meter-head' }, h('span', { text: 'REAL PI (FROM THE GAME)' }), st === 'current' ? h('span', { class: 'tag game-pi', text: 'IN USE' }) : null),
+    st === 'current'
+      ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `The PI meter, class and cap use the game's number. ${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. Changing any part makes it out of date.` }))
+      : st === 'stale'
+        ? h('div', { class: 'real-pi-now stale' }, h('strong', { text: `Game ${rec.pi} · from before your last change` }), h('small', { text: `Not used: Garage's prediction (${pred.piClass} ${pred.pi}) is back in charge. Read the PI off the game again and enter it.` }))
+        : h('small', { class: 'muted', text: ro ? 'If the game shows a different PI for this build, set it from the PC.' : 'Optional. If the game shows a different PI for this build, enter it here.' }),
+    offer && !ro ? offerLine(offer, () => saveBenchPi(offer.pi, 'telemetry')) : null,
+    ro ? (mine ? h('small', { class: 'muted', text: 'Set on the PC: the phone can see it but not change it.' }) : null)
+      : realPiForm({ onSave: (v) => saveBenchPi(v, 'manual'), onClear: mine ? clearBenchPi : null }));
 }
 
 function choose(catId, optId, input) {
   const { car, limits } = buildCtx;
-  const check = checkChoice(car, state.choices, catId, optId, limits);
+  const check = checkChoiceReal(car, state.choices, catId, optId, limits, state.bench, benchState(car, state.choices));
   if (!check.ok) {
     // Refused: snap back to what was picked, and make it obvious why.
     const prev = $(`input[name="cat-${catId}"][value="${state.choices[catId]}"]`);
@@ -819,11 +932,17 @@ function choose(catId, optId, input) {
   state.choices = { ...state.choices, [catId]: optId };
   savePlay();
   refreshBuild();
+  loadRealPi(); // the Data Out offer depends on the class
 }
 
 function refreshBuild() {
   const { car, limits, cats, respec } = buildCtx;
-  const b = computeBuild(car, state.choices, limits);
+  noteBuildChange();
+  const pred = computeBuild(car, state.choices, limits);
+  const st = benchState(car, state.choices);
+  // With a current reading, PI, class, cap and over/under are the game's; otherwise Garage's.
+  const b = applyRealPi(pred, state.bench, st);
+  const game = b.piSource === 'game';
   const budget = limits.budget;
 
   // Budget meter
@@ -853,7 +972,7 @@ function refreshBuild() {
     const inWindow = !b.overPi && !b.underPi;
     pf.classList.toggle('hot', inWindow);
     pf.classList.toggle('over', !inWindow);
-    $('#pi-text').replaceChildren(String(b.pi), h('em', { text: ` / ${t.min}–${t.pi}` }));
+    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'GAME ' }) : '', String(b.pi), h('em', { text: ` / ${t.min}–${t.pi}` }));
     $('#pi-left').replaceChildren(...(b.overPi ? [h('b', { text: String(b.overPi) }), ' PI still to strip']
       : b.underPi ? [h('b', { text: String(b.underPi) }), ' PI still to add']
         : [h('b', { text: String(b.piLeft) }), ` PI of room · ${signedPi(b.piChange)} from the build`]));
@@ -863,18 +982,23 @@ function refreshBuild() {
     // PI meter from stock: scale from just under the stock PI to the cap.
     const lo = car.basePi - 20;
     const piPct = Math.max(0, Math.min(100, ((b.pi - lo) / (limits.capPi - lo)) * 100));
-    $('#pi-text').replaceChildren(String(b.pi), h('em', { text: ` / ${limits.capPi}` }));
+    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'GAME ' }) : '', String(b.pi), h('em', { text: ` / ${limits.capPi}` }));
     pf.style.width = `${piPct}%`;
-    const sweet = b.piLeft <= 5;
+    const sweet = !b.overPi && b.piLeft <= 5;
     pf.classList.toggle('hot', sweet);
-    $('#pi-left').replaceChildren(h('b', { text: String(b.piLeft) }), ' PI left under the cap');
+    pf.classList.toggle('over', !!b.overPi); // only the game's number can be over: Garage refuses parts that would be
+    $('#pi-left').replaceChildren(...(b.overPi ? [h('b', { text: String(b.overPi) }), ' PI over the cap'] : [h('b', { text: String(b.piLeft) }), ' PI left under the cap']));
     sw.className = sweet ? 'sweet' : '';
     sw.textContent = sweet ? (b.piLeft === 0 ? 'ON THE CAP' : 'SWEET SPOT') : '';
   }
+  // Where the PI comes from: the game (with Garage's figure and the gap) or Garage's prediction.
+  $('#pi-source').replaceChildren(game
+    ? h('span', {}, h('b', { text: gapLine(state.bench) }), h('span', { class: 'muted', text: ' · PI checks use the game\'s number' }))
+    : h('span', { class: 'muted', text: 'Predicted by Garage' }));
 
   // Class chip, with a pop when the class changes
   const chip = $('#rail-class');
-  chip.replaceChildren(classChip(b.piClass, b.pi));
+  chip.replaceChildren(piChip(b));
   if (buildCtx.lastClass && buildCtx.lastClass !== b.piClass && !reduced()) chip.firstChild.classList.add('class-pop');
   buildCtx.lastClass = b.piClass;
   $('#rail-dt').textContent = b.drivetrain === car.drivetrain ? aspirationLabel(b.aspiration) : `→ ${b.drivetrain}`;
@@ -913,19 +1037,22 @@ function refreshBuild() {
 
   // Can it be locked in yet?
   const problem = lockProblem(b, car.target ?? null);
-  $('#lock-why').textContent = problem ? `Not yet: ${problem}` : '';
+  $('#lock-why').textContent = problem ? `Not yet: ${game ? `the game says ${b.pi}. ` : ''}${problem}` : '';
   $('#lock-in').classList.toggle('not-yet', !!problem);
 
-  // Warn on options that would bust a limit from here.
+  drawBenchPanel(pred, st);
+
+  // Warn on options that would bust a limit from here. With the game's number in use, the PI after a
+  // change is an estimate (the game's PI + Garage's change for that part), and says so.
   for (const cat of cats) {
     for (const o of cat.options) {
       const label = $(`.opt[data-cat="${cat.id}"][data-opt="${o.id}"]`);
       if (!label) continue;
       const warn = $('.opt-warn', label);
-      const chk = state.choices[cat.id] === o.id ? { ok: true } : checkChoice(car, state.choices, cat.id, o.id, limits);
+      const chk = state.choices[cat.id] === o.id ? { ok: true } : checkChoiceReal(car, state.choices, cat.id, o.id, limits, state.bench, st);
       label.classList.toggle('busts', !chk.ok);
       warn.hidden = chk.ok;
-      warn.textContent = chk.ok ? '' : chk.limit === 'budget' ? `${num(chk.build.overBudget)} CR over` : `${chk.build.overPi} PI over`;
+      warn.textContent = chk.ok ? '' : chk.limit === 'budget' ? `${num(chk.build.overBudget)} CR over` : chk.estimate ? `About ${chk.estimate.over} PI over (estimate)` : `${chk.build.overPi} PI over`;
     }
   }
 }
@@ -934,10 +1061,11 @@ async function lockIn() {
   if (state.busy || !buildCtx) return;
   const d = state.deal;
   const car = d.hand[state.selected];
-  const problem = lockProblem(computeBuild(car, state.choices, buildCtx.limits), car.target ?? null);
+  const st = benchState(car, state.choices);
+  const problem = lockProblem(applyRealPi(computeBuild(car, state.choices, buildCtx.limits), state.bench, st), car.target ?? null);
   if (problem) {
     shake($('#meter-pi'));
-    toast(`Not yet: ${problem}`, true);
+    toast(`Not yet: ${st === 'current' ? `the game says ${state.bench.pi}. ` : ''}${problem}`, true);
     return;
   }
   state.busy = true;
@@ -945,7 +1073,10 @@ async function lockIn() {
   if (btn) btn.disabled = true;
   try {
     const opts = d.game === 'stock' ? { board: !!d.opts?.includeBoard, type: d.opts?.type ?? '', country: d.opts?.country ?? '', decade: d.opts?.decade ?? '' } : undefined;
-    const { draft } = await api('/api/drafts', { method: 'POST', body: { mode: d.mode, game: d.game, seed: d.seed, date: d.date, car: car.car, choices: state.choices, opts } });
+    // realPiAt: the game's reading goes with the draft only when this page showed it as current.
+    const realPiAt = st === 'current' ? state.bench.at : undefined;
+    const { draft } = await api('/api/drafts', { method: 'POST', body: { mode: d.mode, game: d.game, seed: d.seed, date: d.date, car: car.car, choices: state.choices, opts, realPiAt } });
+    if (draft.realPi) state.bench = null;
     state.justLocked = draft.id;
     state.phase = 'lobby';
     state.deal = null;
@@ -974,19 +1105,56 @@ async function renderDraft(root, r) {
     root.replaceChildren(h('div', { class: 'empty' }, h('strong', { text: 'That draft no longer exists.' }), h('a', { class: 'link-btn', href: '#play', text: 'Back to the garage' })));
     return;
   }
+  // With the game's own PI, the draft shows it everywhere (marked GAME, with Garage's figure and the gap).
+  const raw = d;
+  d = draftWithRealPi(raw);
+  const game = d.build.piSource === 'game';
   const head = h('div', { class: 'page-head' },
     h('div', {},
       h('div', { class: 'eyebrow', text: `${d.game === 'respec' ? 'RE-SPEC' : d.game === 'stock' ? 'FROM STOCK' : 'CLASSIC'} / ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE DRAFT'} / ${d.game === 'respec' ? `${d.car.currentClass} ${d.car.currentPi} → ${d.cap.label}` : `${d.cap.label} CAP`} / ${num(d.budget)} CR` }),
-      h('h1', {}, d.car.car, ' ', h('span', { text: `${d.build.piClass} ${d.build.pi}` }))),
+      h('h1', {}, d.car.car, ' ', h('span', { text: `${d.build.piClass} ${d.build.pi}` }), game ? h('span', { class: 'tag game-pi', text: 'GAME' }) : null),
+      game ? h('p', { class: 'muted', text: `${gapLine(raw.realPi)}${d.build.overPi ? `. By the game's number it's ${d.build.overPi} PI over the ${d.cap.label} ${d.game === 'respec' ? 'target' : 'cap'}` : d.build.underPi ? `. By the game's number it's ${d.build.underPi} PI short of ${d.cap.cls}` : ''}.` }) : null),
     h('div', { class: 'head-actions' }, h('a', { class: 'ghost-btn', href: '#play' }, icon('cards'), 'Garage')));
   const body = h('div');
   root.replaceChildren(stepper(r.tab, d.id), head, body);
   if (r.tab === 'tune') return renderTune(body, d);
   if (r.tab === 'run') return renderRun(body, d);
-  return renderPredict(body, d);
+  return renderPredict(body, d, raw);
 }
 
-function renderPredict(root, d) {
+/** The game's PI on a locked-in draft: shown to anyone, set or cleared only on the PC. */
+function draftRealPiPanel(d, raw) {
+  const el = h('section', { class: 'panel panel-pad real-pi' });
+  const ro = readOnly();
+  const rec = raw.realPi ?? null;
+  const reload = async () => { await refreshDrafts(); render(); };
+  const save = async (pi, source) => {
+    try {
+      const r = await api(`/api/drafts/${d.id}/real-pi`, { method: 'PUT', body: { pi, source } });
+      toast(`Saved: ${gapLine(r.draft.realPi)}.`);
+      await reload();
+    } catch (err) { toast(err.message, true); }
+  };
+  const clear = async () => {
+    try {
+      await api(`/api/drafts/${d.id}/real-pi`, { method: 'DELETE' });
+      toast('Real PI cleared.');
+      await reload();
+    } catch (err) { toast(err.message, true); }
+  };
+  const draw = (offer) => fill(el,
+    h('span', { class: 'panel-kicker', text: 'REAL PI (FROM THE GAME)' }),
+    rec ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. The class, cap check and board slot use it; the time was predicted at Garage's ${rec.predictedPi}.` }))
+      : h('p', { class: 'muted', text: `Garage predicted ${d.build.piClass} ${d.build.pi} for this build. ${ro ? 'If the game showed something else, set it from the PC.' : 'If the game shows something else, enter it.'}` }),
+    offer && !ro && !(rec && rec.pi === offer.pi) ? offerLine(offer, () => save(offer.pi, 'telemetry')) : null,
+    ro ? (rec ? h('small', { class: 'muted', text: 'Set on the PC: the phone can see it but not change it.' }) : null)
+      : realPiForm({ onSave: (v) => save(v, 'manual'), onClear: rec ? clear : null }));
+  draw(null);
+  api(`/api/real-pi?${new URLSearchParams({ car: d.car.car, cls: raw.build.piClass })}`).then((r) => { if (r.offer) draw(r.offer); }).catch(() => {});
+  return el;
+}
+
+function renderPredict(root, d, raw = d) {
   const p = d.prediction;
   const pl = d.placement;
   const b = d.build;
@@ -1020,7 +1188,7 @@ function renderPredict(root, d) {
 
   const rs = d.game === 'respec' && p.anchored;
   const anchorLine = rs
-    ? h('div', { class: 'anchor-line' }, 'Your real time: ', h('b', { text: formatTime(p.realMs) }), ' → predicted ', h('b', { class: 'accent', text: tenth(p.ms) }), ` at ${b.piClass} ${b.pi}`)
+    ? h('div', { class: 'anchor-line' }, 'Your real time: ', h('b', { text: formatTime(p.realMs) }), ' → predicted ', h('b', { class: 'accent', text: tenth(p.ms) }), ` at ${b.predictedClass ?? b.piClass} ${b.predictedPi ?? b.pi}${b.piSource === 'game' ? ', Garage\'s PI' : ''}`)
     : d.game === 'stock'
       ? h('div', { class: 'anchor-line muted' }, d.car.board
         ? `Your board has this car at ${d.car.board.class} ${d.car.board.pi} (${formatTime(d.car.board.timeMs)}): a modified build, so the call comes from the PI curve.`
@@ -1057,7 +1225,7 @@ function renderPredict(root, d) {
         h('span', { class: `sec ${p.curveMs < 0 ? 'faster' : 'slower'}`, text: `${p.curveMs > 0 ? '+' : p.curveMs < 0 ? '−' : '±'}${(Math.abs(p.curveMs) / 1000).toFixed(2)}s` }),
         h('small', { text: 'The fitted curve\'s slope across the change (smoothed over 40 PI), applied to your real time.' })),
     ]
-    : [h('li', {}, h('span', {}, `Base: PI curve at ${b.pi}`), h('span', { class: 'pct', text: '' }), h('span', { class: 'sec', text: formatTime(p.baseMs) }))];
+    : [h('li', {}, h('span', {}, `Base: PI curve at ${b.predictedPi ?? b.pi}`), h('span', { class: 'pct', text: '' }), h('span', { class: 'sec', text: formatTime(p.baseMs) }))];
   for (const a of p.adjustments) {
     const sec = baseS * a.pct / 100;
     items.push(h('li', {},
@@ -1074,7 +1242,7 @@ function renderPredict(root, d) {
     h('ul', { class: 'parts' }, b.parts.length ? b.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI · ${x.action === 'strip' ? 'labour ' : ''}${cr(x.credits)}` }))) : h('li', {}, h('span', { text: rs ? 'No changes.' : 'Bone stock. Brave.' }), h('span'))),
     h('p', { class: 'build-line', text: `${num(b.hp)} hp · ${num(b.kg)} kg · ${b.pw} hp/t · rotation ${b.rotation > 0 ? '+' : ''}${b.rotation} · bite ${b.bite}${b.js ? ' · JS Spec' : ''}` }));
   root.replaceChildren(h('div', { class: 'reveal-grid' },
-    h('div', { class: 'stack' }, hero, buildPanel),
+    h('div', { class: 'stack' }, hero, buildPanel, draftRealPiPanel(d, raw)),
     h('div', { class: `stack${animate ? ' reveal-late' : ''}` },
       h('section', { class: 'panel panel-pad' },
         h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'ON YOUR REAL BOARD' }), h('h2', { text: `Would slot in at #${pl.overall}` }))),
@@ -1337,7 +1505,7 @@ async function renderHistory(root) {
       h('td', {}, gameTag(d.game)),
       h('td', { class: 'car', text: d.car.car }),
       h('td', {}, classChip(d.cap.cls, d.cap.pi)),
-      h('td', {}, classChip(d.build.piClass, d.build.pi)),
+      h('td', {}, piChip(draftWithRealPi(d).build)),
       h('td', { class: 't', text: `${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` }),
       h('td', { class: 't', text: r ? formatTime(r.realMs) : '—' }),
       h('td', {}, r ? h('span', { class: r.beat ? 'd-good' : 'd-bad', text: formatDelta(r.deltaMs) }) : h('span', { class: 'tag', text: 'NOT RUN' })),
@@ -1871,6 +2039,22 @@ async function renderParts(root) {
           ] : '—'));
       }))))));
 
+  // Every real PI saved on a build, next to what Garage predicted for it (js-spec-idm#90). Recorded
+  // for the model rework in #32 only: Garage's PI maths doesn't use it.
+  const pairPanels = (data.piPairs ?? []).map((g) => h('section', { class: 'panel panel-pad' },
+    h('div', { class: 'panel-title-row' },
+      h('div', {}, h('span', { class: 'panel-kicker', text: `REAL PI VS GARAGE · ${g.rows.length} BUILD${g.rows.length === 1 ? '' : 'S'}` }), h('h2', { text: g.car })),
+      h('small', { class: 'muted', text: g.meanGap === null ? 'Every reading cleared' : `Game − Garage, on average: ${signed(g.meanGap, 1)} PI` })),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table pairs-table' },
+      h('thead', {}, h('tr', {}, ['SAVED', 'PARTS FITTED', 'GARAGE SAID', 'GAME', 'GAP', 'FROM'].map((t) => h('th', { scope: 'col', text: t })))),
+      h('tbody', {}, g.rows.map((r) => h('tr', { class: r.cleared ? 'cleared' : '', title: r.cleared ? 'Cleared afterwards: left out of the average' : '' },
+        h('td', { class: 't', text: when(r.at) }),
+        h('td', { class: 'parts-fitted', text: r.parts?.length ? r.parts.map((p) => p.label).join(', ') : 'Stock' }),
+        h('td', {}, classChip(r.predictedCls, r.predictedPi)),
+        h('td', {}, classChip(r.realCls, r.realPi)),
+        h('td', { class: `mono ${Math.abs(r.gap) > 3 ? 'd-bad' : 'd-good'}`, text: signedPi(r.gap) }),
+        h('td', { class: 'mono', text: `${r.source === 'telemetry' ? 'Data Out' : 'typed in'}${r.cleared ? ' · cleared' : ''}` }))))))));
+
   const review = data.review.length ? h('section', { class: 'panel panel-pad' },
     h('span', { class: 'panel-kicker', text: `NEEDS A LOOK · ${data.review.length}` }),
     h('p', { text: 'The reader wasn\'t sure about these screenshots, so nothing was saved from them. Check the values and save, or dismiss.' }),
@@ -1890,7 +2074,7 @@ async function renderParts(root) {
       h('h1', {}, 'Parts ', h('span', { text: 'data.' })),
       h('p', { text: 'Real FH6 prices and PI, one part at a time on the stock car, read from your upgrade-shop screenshots or typed in. The last column is how far Garage\'s current model is off. Collecting only: Garage\'s prices don\'t change yet.' }))),
     h('p', { class: `status-line${shots.error ? ' bad' : ''}`, text: screenshotLine(shots) }),
-    h('div', { class: 'stack' }, review, ...carPanels, ro ? null : form.el));
+    h('div', { class: 'stack' }, review, ...carPanels, ...pairPanels, ro ? null : form.el));
 }
 
 /** The manual "paste values" form: the fallback when OCR isn't available, and for fixing a screenshot. */

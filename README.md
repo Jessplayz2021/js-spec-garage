@@ -18,6 +18,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **A starting tune** for the exact build, using JS SPEC // TUNE's maths (when Tune is installed next to it).
 - **Scoring, streaks and 15 trophies** once you log the real time, plus a copyable result card.
 - **About the model:** the curve, its error on your board and every run, live.
+- **The game's own PI** on a build, when it differs from Garage's prediction: it drives the class and cap checks, with Garage's figure and the gap beside it. See [Real PI from the game](#real-pi-from-the-game).
 - **Data capture** (off by default): real FH6 part prices and PI from the game's Data Out telemetry and your upgrade-shop screenshots, to check Garage's estimates against. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
@@ -105,6 +106,17 @@ Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate. History records the mode of every draft.
 
 The **Stock specs** page lists every car you've entered (edit or delete), your board cars that still need specs, and the FH6 list: when it was fetched, a search to fix a car's details, and the button to get or update it.
+
+### Real PI from the game
+
+Garage predicts a build's PI (see [The upgrade maths](#the-upgrade-maths)), and the game can say a few PI different. At a class edge that matters: Garage's S1 800 can be the game's S2 803. So the build screen and every locked-in draft have a **Real PI (from the game)** box ([js-spec-idm#90](https://github.com/Jessplayz2021/js-spec-idm/issues/90)). It's optional and blank by default.
+
+- **Set it on the PC.** Type the number the game shows (100–999). Over Tailscale the phone can see it but not set or clear it.
+- **While it's set**, the PI meter, the class, the cap or target window and the over/under checks use the game's number, marked **GAME**, with Garage's figure and the gap beside it: "Game 803 · Garage said 800 (+3)". A build the game puts over the cap can't be locked in. For a part you haven't fitted yet, the check is the game's PI plus Garage's predicted change for that part, and the warning says it's an estimate.
+- **Change anything and it's out of date.** Any part, a drivetrain swap, another car, or the car's stock specs: the number is greyed out as "from before your last change" and Garage's prediction is back in charge until you read the PI off the game again. Changing the part back doesn't bring the old number back.
+- **At lock-in** a current number moves onto the draft. On a draft it shows everywhere a PI is shown (history, the board slot, the result, the Matsumi log, the tune class). The predicted *time* stays the one made at lock-in, from Garage's PI.
+- **From Data Out:** when telemetry has seen this car (through its [ordinal link](#fh6-data-out-telemetry)) in the last 10 minutes at the build's class or one either side, Garage offers **Use the game's PI (803)**. It's never filled in for you.
+- **Every number you save is recorded** with the parts fitted, Garage's figure, the gap, the time and where it came from (typed in or Data Out), and shown per car on the **Parts data** page, for the model rework in [#32](https://github.com/Jessplayz2021/js-spec-idm/issues/32). Clearing a number keeps its row, marked cleared and left out of the average. Nothing here changes how Garage predicts PI.
 
 ### The JS Spec
 
@@ -234,7 +246,7 @@ All of them are under `data/`, which is git-ignored, and are written atomically 
 
 ## Your data
 
-- History, settings, trophies and your stock specs: `data/garage.json`. A daily you gave up stays in it as `binned: true`, so the day's go is still used; it's left out of History, the summary and streaks. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
+- History, settings, trophies, your stock specs, the game's PI for the build on the build screen (`bench`) and every real-vs-predicted PI pair (`piPairs`, the newest 1,000): `data/garage.json`. A daily you gave up stays in it as `binned: true`, so the day's go is still used; it's left out of History, the summary and streaks. It's readable JSON. Writes are atomic (temp file, then rename) and queued, and memory only changes once the file is safely on disk. A broken file is refused rather than overwritten.
 - The FH6 car list, once you've downloaded it: `data/fh6-cars.json` (same atomic write; see [Data sources](#data-sources)).
 - Captured telemetry and part prices: see [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - Backups: `data/backups/`. One is taken before the first change each day, and the newest 30 are kept.
@@ -332,6 +344,7 @@ It only listens on `127.0.0.1`. Requests with any other `Host` header are refuse
 server.mjs             HTTP server + JSON API
 lib/garage.mjs         upgrade catalogue, build maths, re-spec pricing and targets, limits, JS Spec, both deals (shared with the browser)
 lib/model.mjs          isotonic fit, bands, adjustments, prediction, the anchored re-spec prediction, board placement
+lib/realpi.mjs         the game's own PI on a build: checks, staleness, the Data Out offer, the PI pairs (shared with the browser)
 lib/stockspecs.mjs     stock-spec validation (shared with the browser)
 lib/stockpool.mjs      the From-stock pool: FH6 list + your stock specs + board cars to fill in
 lib/fh6.mjs            FH6 car list: parser, drivetrain guess, download, atomic save, CLI (npm run fh6)
@@ -367,10 +380,14 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `GET /api/status` | Board, Tune and settings status |
 | `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
-| `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts }` (rechecked on the server) |
+| `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts, realPiAt? }` (rechecked on the server; `realPiAt` takes the game's PI along when the page showed it as current) |
 | `GET` / `DELETE /api/drafts/:id` | One draft / bin it (a free draft is deleted; a daily is kept as `binned: true` so it still counts as that day's go, and is left out of everything else) |
 | `GET /api/drafts/:id/tune` | Starting tune from Tune's maths, plus `input` (the car in Tune's shape, for the `?car=` link) |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
+| `PUT` / `DELETE /api/drafts/:id/real-pi` | Set `{ pi, cls?, source? }` / clear the game's PI on a draft (PC only) |
+| `GET /api/real-pi[?car=&cls=]` | The game's PI for the build on the build screen, and a Data Out offer for that car near that class |
+| `PUT` / `DELETE /api/real-pi` | Set it `{ mode, game, seed, date, opts, car, choices, pi, cls?, source: manual\|telemetry }` (the car and Garage's PI are worked out on the server) / clear it (PC only) |
+| `POST /api/real-pi/stale` | `{ at }`: the build changed, so that reading is out of date (PC only) |
 | `POST /api/drafts/:id/matsumi` | Opt-in: log the run to Matsumi |
 | `GET` / `PUT /api/settings` | `{ matsumiLogging, game }` |
 | `GET` / `POST /api/stock-specs` | Your stock specs and the board cars still missing them / add or replace one `{ car, stockPi, stockClass?, drivetrain, hp?, kg? }` |
@@ -381,7 +398,7 @@ tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch 
 | `POST /api/capture/backfill` | `{ since: "YYYY-MM-DD" }`: also read screenshots taken since then, at most 30 days back; switches reading on (PC only) |
 | `GET /api/telemetry` | Listener status and build sightings |
 | `POST` / `DELETE /api/telemetry/ordinals` | Link `{ ordinal, car }` (a car from the FH6 list) / forget one with `?ordinal=` (PC only) |
-| `GET /api/parts` / `POST /api/parts` | Observed parts per car with Garage's comparison and the needs-a-look list / add one by hand `{ car, stockPi, part, level, priceCr, piAfter, effectKind?, effectValue?, reviewId? }` (PC only) |
+| `GET /api/parts` / `POST /api/parts` | Observed parts per car with Garage's comparison, the real-vs-predicted PI pairs per car (`piPairs`) and the needs-a-look list / add one by hand `{ car, stockPi, part, level, priceCr, piAfter, effectKind?, effectValue?, reviewId? }` (PC only) |
 | `DELETE /api/parts/review/:id` | Dismiss a needs-a-look screenshot (PC only) |
 | `POST /api/fh6/import` | Download the FH6 list (body `{}`), or import a saved page (`{ html, name }`, up to 8 MB) |
 
