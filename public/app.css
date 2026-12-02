@@ -551,6 +551,18 @@ details.table-view .table-wrap { max-height: 320px; overflow: auto; margin-top: 
 .form-error:empty { display: none; }
 
 /* ---------- responsive ---------- */
+/* ---------- data capture ---------- */
+.status-line { margin: 6px 0 0; font-family: var(--mono); font-size: 11.5px; color: #b9c2c7; overflow-wrap: anywhere; }
+.status-line.bad { color: #ffb3b3; }
+.page-head + .status-line { margin: -6px 0 16px; }
+.inline-form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; padding-bottom: 14px; }
+.inline-form .field { flex: 1 1 260px; }
+.capture-table td { vertical-align: top; }
+.capture-table .block { display: block; margin-top: 2px; font-size: 11px; }
+.capture-table .tag { margin-left: 6px; }
+.parts-table .gap-cell, .parts-table td:nth-child(3) { white-space: nowrap; }
+.spec-form.flat { padding: 0; }
+
 @media (max-width: 1200px) {
   .build-grid { grid-template-columns: minmax(0, 1fr) 320px; }
   .reveal-grid, .model-grid, .stock-grid { grid-template-columns: minmax(0, 1fr); }
@@ -609,7 +621,8 @@ details.table-view .table-wrap { max-height: 320px; overflow: auto; margin-top: 
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .kv dd { margin-bottom: 8px; }
   .reveal-hero { padding: 22px 16px 20px; }
-  .history:not(.specs) th:nth-child(2), .history:not(.specs) td:nth-child(2), .history:not(.specs) th:nth-child(5), .history:not(.specs) td:nth-child(5), .history:not(.specs) th:nth-child(9), .history:not(.specs) td:nth-child(9) { display: none; }
+  .inline-form .field { flex-basis: 100%; }
+  .history:not(.specs):not(.capture-table) th:nth-child(2), .history:not(.specs):not(.capture-table) td:nth-child(2), .history:not(.specs):not(.capture-table) th:nth-child(5), .history:not(.specs):not(.capture-table) td:nth-child(5), .history:not(.specs):not(.capture-table) th:nth-child(9), .history:not(.specs):not(.capture-table) td:nth-child(9) { display: none; }
   .history.specs th:nth-child(4), .history.specs td:nth-child(4), .history.specs th:nth-child(5), .history.specs td:nth-child(5) { display: none; }
   .mode-opts { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .mode-opt-face { padding: 11px 13px; }
