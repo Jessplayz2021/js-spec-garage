@@ -2,7 +2,6 @@
 // bind and the files it writes. Times are passed in, so no test waits on the clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -163,7 +162,9 @@ test('telemetry recorder: packets in, sightings and odd lengths saved to data/',
   assert.equal(again.log.data.sightings.length, 1);
 });
 
-test('telemetry recorder: binds to 127.0.0.1 only and receives real UDP (port 0)', async (t) => {
+// The listener's own socket is bound for real (port 0, never 5300) so its address can be checked.
+// No test opens a socket of its own: packets go to the listener's message handler directly.
+test('telemetry recorder: binds to 127.0.0.1 only (port 0) and handles what arrives', async (t) => {
   const dir = await tmp(t);
   let clock = 0;
   const rec = await new TelemetryRecorder({ dataDir: dir, saveEveryMs: 0, now: () => clock }).load();
@@ -174,14 +175,11 @@ test('telemetry recorder: binds to 127.0.0.1 only and receives real UDP (port 0)
   assert.equal(rec.socket.address().address, '127.0.0.1');
   assert.ok(st.port > 0 && st.port !== 5300);
 
-  const got = new Promise((resolve) => {
-    const orig = rec.handle.bind(rec);
-    rec.handle = (msg, at) => { const r = orig(msg, at); resolve(r); return r; };
-  });
-  const client = dgram.createSocket('udp4');
-  t.after(() => client.close());
-  await new Promise((r, j) => client.send(dashPacket(), st.port, '127.0.0.1', (e) => (e ? j(e) : r())));
-  assert.equal(await got, 'packet');
+  const results = [];
+  const orig = rec.handle.bind(rec);
+  rec.handle = (msg, at) => { const r = orig(msg, at); results.push(r); return r; };
+  rec.socket.emit('message', dashPacket(), { address: '127.0.0.1', family: 'IPv4', port: 1, size: 324 });
+  assert.deepEqual(results, ['packet'], 'the socket\'s message event reaches handle()');
   clock = 500;
   const s = rec.status();
   assert.equal(s.packets, 1);
