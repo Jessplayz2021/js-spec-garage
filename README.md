@@ -332,7 +332,8 @@ You can play from your phone over your own tailnet. It's private: only the Tails
 
 **How it decides.** Garage still only listens on `127.0.0.1`. Tailscale Serve forwards to it, keeps the original `Host` header and adds `Tailscale-User-Login`, the tailnet user who made the request. Serve removes any copy the client sent.
 - `Host: 127.0.0.1:4185` or `localhost:4185` with no proxy headers: allowed, as before (this PC).
-- A loopback `Host` that arrives with proxy headers (`Tailscale-*`, `X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`, or their underscore spellings): **421**. Serve passes the client's `Host` through untouched, so without this any tailnet device could send `Host: 127.0.0.1:4185` and be treated as this PC. Serve always adds `X-Forwarded-For`, so this can't be dodged through Serve.
+- A loopback `Host` that arrives with proxy headers (`Tailscale-*`, `X-Forwarded-*`, `Forwarded`, `Forwarded-For`, `Via`, `X-Real-IP`, `X-Client-IP`, `True-Client-IP`, `Client-IP`, `X-Original-Host`, `X-Host`, `CF-Connecting-IP`, `X-ProxyUser-Ip`, `X-Cluster-Client-IP`, `Fastly-Client-IP`, `X-Original-Forwarded-For`, or their underscore spellings): **421**. Serve passes the client's `Host` through untouched, so without this any tailnet device could send `Host: 127.0.0.1:4185` and be treated as this PC. Serve always adds `X-Forwarded-For`, so this can't be dodged through Serve.
+- A request target that isn't a plain `/path` (the absolute form such as `GET http://evil.example/`, `*`, or one starting `//` or `/\`): **421**, whatever the Host says (IDM #117).
 - `Host: your-pc.your-tailnet.ts.net:4185` with a login from `allowedLogins` (case doesn't matter): allowed.
 - That same host with any other login, or none: **403** "This app is private."
 - Anything else, including the tailnet name on the wrong port: **421**, as before.
