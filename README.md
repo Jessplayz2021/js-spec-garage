@@ -19,6 +19,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **Scoring, streaks and 15 trophies** once you log the real time, plus a copyable result card.
 - **About the model:** the curve, its error on your board and every run, live.
 - **The game's own PI** on a build, when it differs from Garage's prediction: it drives the class and cap checks, with Garage's figure and the gap beside it. See [Real PI from the game](#real-pi-from-the-game).
+- **Verified FH6 data:** real part prices and PI for cars that have been measured in the game, used instead of Garage's estimates and labelled ✓ verified or ≈ estimated on every option. Swaps are per car. See [Verified FH6 data](#verified-fh6-data).
 - **Data capture** (off by default): real FH6 part prices and PI from the game's Data Out telemetry and your upgrade-shop screenshots, to check Garage's estimates against. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
@@ -130,7 +131,18 @@ Each option's PI is fixed for a given car and adds up across options:
 
 `PI = round(176 × (ln(power factor) − ln(weight factor))) + grip PI`
 
-Power and weight effects multiply, so their log-PI adds exactly. The order you fit parts in never matters. For example, a race engine (+28% power) is +43 PI and race weight reduction (−13%) is +25 PI. Grip PI: semi-slicks +22, slicks +36, street tyres −20 (a downgrade that frees up PI), race brakes and suspension +15, full race aero +16. An AWD swap is +12 PI before its 4% weight penalty.
+Power and weight effects multiply, so their log-PI adds exactly. The order you fit parts in never matters. For example, a race engine (+28% power) is +43 PI and race weight reduction (−13%) is +25 PI. Grip PI: semi-slicks +22, slicks +36, street tyres −20 (a downgrade that frees up PI), race brakes and suspension +15, full race aero +16. Transmission parts add no PI (the J50's race clutch, gearbox, driveline and diff are all 0 in the game). An AWD swap is +12 PI before its 4% weight penalty, so +5 on a RWD car.
+
+### Verified FH6 data
+
+Where a real price and PI for a car's part are known, read off the game by hand, Garage uses them instead of the formula. They live in [`lib/verified.mjs`](lib/verified.mjs), each with its source. So far that's the 2017 Ferrari J50 ("Jess, in-game, 2 Dec 2026", from [#32](https://github.com/Jessplayz2021/js-spec-idm/issues/32)).
+
+- Every option on the build screen says where its numbers come from, in words: **✓ Verified: PI and price**, **≈ Estimated: PI and price**, or one of each. Hover for who measured it and when. The car panel says whether the car has any verified data.
+- An option made of several measured parts (the J50's race engine is seven) has a verified price, which is the exact sum. Its PI is the sum of single-part readings, so it's marked estimated.
+- On a car with verified data, the other options in a verified category are the formula scaled to match the real part, so a Sport part never beats the real Race part. They're marked estimated.
+- **Swaps are per car.** A car's verified swaps are offered as real; when its data lists every swap (the J50: a 6.3L V12 Hybrid engine swap and AWD), nothing else is offered. Other cars still get Garage's generic swaps, each marked **"≈ Estimated: may not exist for this car"**.
+
+What changed in the formula because of the J50, what didn't and why, and which cars to measure next: [`docs/calibration.md`](docs/calibration.md). Wiki data isn't used or copied: that needs a licence check first.
 
 **From stock**, a car starts at its real stock PI. Unless you gave its power and weight, its weight comes from a small lookup by name (1,500 kg otherwise) and its power is `35 × e^(PI/320)` hp per tonne, times a fixed per-car "character" factor of 0.88–1.12, times its weight.
 
@@ -208,7 +220,7 @@ Honest note: a straight line has a slightly lower *mean* miss because it's less 
 
 ## Data capture: real FH6 part prices and PI
 
-Garage's upgrade prices and PI are estimates. To check them against the game's real numbers ([js-spec-idm#32](https://github.com/Jessplayz2021/js-spec-idm/issues/32)), Garage can collect data from two sources the game itself offers. **Both are off by default**, and both only collect: nothing here changes Garage's prices or predictions yet. That rework is a separate change, once there is data across several classes.
+Garage's upgrade prices and PI are estimates. To check them against the game's real numbers ([js-spec-idm#32](https://github.com/Jessplayz2021/js-spec-idm/issues/32)), Garage can collect data from two sources the game itself offers. **Both are off by default**, and both only collect: nothing captured here changes Garage's prices or predictions by itself. Numbers that have been checked go into [`lib/verified.mjs`](lib/verified.mjs) by hand (see [Verified FH6 data](#verified-fh6-data)).
 
 Garage **never reads the game's files, install folder or memory, and never sends anything to the game.** It only listens for the packets FH6's own Data Out feature sends, and reads screenshots you took yourself.
 
@@ -365,6 +377,7 @@ lib/screenwatch.mjs    the screenshot folder watcher (read-only, debounced, hash
 lib/shopocr.mjs        reads upgrade-shop OCR text into an observation; the manual form check
 lib/ocr.mjs            runs scripts/ocr.ps1 (Windows OCR) through PowerShell; the only child process
 lib/partsdata.mjs      observed parts, the #32 J50 seed, and Garage's closest option for each part
+lib/verified.mjs       verified FH6 data per car and part, with sources; swap lists; the verified/estimated labels (shared with the browser)
 lib/jsonfile.mjs       small JSON files: atomic writes with rename retry, write queue
 scripts/ocr.ps1        Windows.Media.Ocr on one image, printed as JSON lines
 public/                index.html, app.css, app.js - no framework, no build step

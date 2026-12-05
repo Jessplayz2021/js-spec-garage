@@ -44,6 +44,7 @@ const STATIC = {
   '/lib/stockspecs.mjs': ['lib/stockspecs.mjs', JS],
   '/lib/links.mjs': ['lib/links.mjs', JS],
   '/lib/realpi.mjs': ['lib/realpi.mjs', JS],
+  '/lib/verified.mjs': ['lib/verified.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
