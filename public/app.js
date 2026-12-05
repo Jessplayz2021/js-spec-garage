@@ -8,6 +8,7 @@ import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
 import { localAppHref, tuneHref } from '/lib/links.mjs';
 import { realPiState, applyRealPi, draftWithRealPi, lockInPi, checkChoiceReal, gapLine, REAL_PI_MIN, REAL_PI_MAX } from '/lib/realpi.mjs';
+import { provenanceOf, carDataLine } from '/lib/verified.mjs';
 
 // ---------- state ----------
 
@@ -740,6 +741,7 @@ function renderBuild(root) {
         input.checked = state.choices[cat.id] === o.id;
         input.addEventListener('change', () => choose(cat.id, o.id, input));
         let meta;
+        let src = null; // where this option's PI and price come from: verified (real data) or estimated
         if (fit && o.id === fit.id) meta = h('span', { class: 'opt-meta' }, h('span', { class: 'fitted-tag', text: 'ON THE CAR' }), h('span', { text: 'Free · ±0 PI' }));
         else if (fit) {
           const dpi = o.pi - fit.pi;
@@ -747,13 +749,19 @@ function renderBuild(root) {
           meta = h('span', { class: 'opt-meta' },
             h('span', { class: dpi > 0 ? 'pi-plus' : dpi < 0 ? 'pi-minus' : '', text: `${signedPi(dpi)} PI` }),
             h('span', { text: cost.action === 'strip' ? `Labour ${cr(cost.credits)}` : cost.credits ? cr(cost.credits) : 'Free' }));
+          src = provenanceOf(o, fit, cost.action);
         } else if (o.id === 'stock') meta = h('span', { class: 'opt-meta', text: 'Free · ±0 PI' });
-        else meta = h('span', { class: 'opt-meta' }, h('span', { class: o.pi > 0 ? 'pi-plus' : o.pi < 0 ? 'pi-minus' : '', text: `${signedPi(o.pi)} PI` }), h('span', { text: o.credits ? cr(o.credits) : 'Free' }));
+        else {
+          meta = h('span', { class: 'opt-meta' }, h('span', { class: o.pi > 0 ? 'pi-plus' : o.pi < 0 ? 'pi-minus' : '', text: `${signedPi(o.pi)} PI` }), h('span', { text: o.credits ? cr(o.credits) : 'Free' }));
+          src = provenanceOf(o);
+        }
         return h('label', { class: `opt${fit && o.id === fit.id ? ' fitted' : ''}`, 'data-cat': cat.id, 'data-opt': o.id },
           input,
           h('span', { class: 'opt-face' },
             h('span', { class: 'opt-name', text: o.label }),
             meta,
+            src ? h('span', { class: 'opt-src', 'data-pi': src.pi.kind, 'data-price': src.price.kind, title: src.title || null, text: src.line }) : null,
+            o.swapUnverified ? h('span', { class: 'opt-swap', text: `≈ ${o.swapNote}` }) : null,
             o.note ? h('span', { class: 'opt-note', text: o.note }) : null,
             h('span', { class: 'opt-warn', hidden: true })));
       })));
@@ -766,7 +774,8 @@ function renderBuild(root) {
       h('div', { class: 'rail-name', text: car.car }),
       h('div', { class: 'rail-tags' }, respec ? [classChip(car.currentClass, car.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' })] : null, h('span', { id: 'rail-class' }), dtTag(car), h('span', { class: 'tag', id: 'rail-dt' })),
       respec ? h('div', { class: 'rail-real' }, 'Real time ', h('b', { text: formatTime(car.realMs) }), ` at ${car.currentClass} ${car.currentPi}`, car.status ? h('span', { class: 'muted', text: ` · “${car.status}”` }) : null) : null,
-      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null),
+      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null,
+      h('div', { class: 'rail-data', id: 'rail-data', text: carDataLine(car.car) })),
     h('div', { class: 'panel meter', id: 'meter-budget' },
       h('div', { class: 'meter-head' }, h('span', { text: 'BUDGET' }), h('strong', { id: 'budget-text' })),
       h('div', { class: 'bar', role: 'meter', id: 'budget-bar', 'aria-label': 'Credits spent', 'aria-valuemin': '0', 'aria-valuemax': String(limits.budget) }, h('div', { class: 'bar-fill', id: 'budget-fill' })),
