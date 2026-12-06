@@ -1,5 +1,4 @@
 {
   "tuneLib": "../js-spec-tune/lib/tune.mjs",
-  "matsumiUrl": "http://127.0.0.1:4174",
   "tuneUrl": "http://127.0.0.1:4181"
 }

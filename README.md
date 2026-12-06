@@ -44,7 +44,7 @@ The screenshots use the test fixture board (`tests/fixtures/runs.json`, with a f
 
 From a terminal: `npm start` (or `npm run dev` to auto-restart when you edit server code). `npm test` runs the test suite.
 
-It reads your board from Matsumi (http://127.0.0.1:4174) if it's running. If it isn't, it reads Matsumi's `runs.json` straight off disk, read-only. It uses the first of these that exists:
+It reads your board from Matsumi if it's running. Start Matsumi from the JS Spec hub (START-ALL, or its tile's Start button). Matsumi usually listens on http://127.0.0.1:4174, but if something else has 4174 it picks a free port and saves it in `%LOCALAPPDATA%\JS Spec Matsumi\port`. Garage tries that saved port first, then 4174. It only uses the saved port when the file holds a plain port number from 1024 to 65535 and the app answering there on `127.0.0.1` says it's Matsumi (its `GET /api/health`); anything else in the file is ignored. It looks again each time the board is reloaded, so Matsumi moving port needs no restart. If Matsumi isn't running, it reads Matsumi's `runs.json` straight off disk, read-only. It uses the first of these that exists:
 
 1. `%APPDATA%\JS Spec Matsumi\runs.json`, where Matsumi 1.1 and later keep your board (`~/.config/JS Spec Matsumi/runs.json` if `APPDATA` isn't set, as in Matsumi).
 2. `js-spec-matsumi\data\runs.json` in a folder next to this one, where older Matsumi kept it. Matsumi 1.1 copies that file to `%APPDATA%` once and leaves the old one behind, so it goes stale; Garage only falls back to it when there's no `%APPDATA%` file.
@@ -288,12 +288,13 @@ Your own paths go in **`garage.local.json`** next to `server.mjs`. It's git-igno
 ```json
 {
   "tuneLib": "../js-spec-tune/lib/tune.mjs",
-  "matsumiUrl": "http://127.0.0.1:4174",
   "tuneUrl": "http://127.0.0.1:4181"
 }
 ```
 
 The example holds the defaults. It leaves out `matsumiRuns` on purpose: Garage already finds Matsumi's runs file (see [Run it](#run-it)), and a fixed path there would stop that. Only add it to read one particular file, for example `"matsumiRuns": "D:/Backups/JS Spec Matsumi/runs.json"`. `%APPDATA%` isn't expanded inside the file, so write the full path.
+
+It leaves out `matsumiUrl` for the same reason: Garage already finds Matsumi, on the port Matsumi saved or on 4174 (see [Run it](#run-it)). A `matsumiUrl` you set, even `http://127.0.0.1:4174`, is always used as it is, and Garage stops looking for the saved port. If you copied an older example with `"matsumiUrl": "http://127.0.0.1:4174"` in it, delete that line.
 
 Relative paths are relative to this folder. Restart Garage after editing. Environment variables win over the file, and the file wins over the defaults:
 
@@ -302,7 +303,7 @@ Relative paths are relative to this folder. Restart Garage after editing. Enviro
 | `PORT` | | `4185` | Port |
 | `GARAGE_DATA` | | `data/garage.json` | Where history, settings, trophies and stock specs live |
 | `GARAGE_FH6` | | `fh6-cars.json` next to the data file | Where the downloaded FH6 car list is kept |
-| `GARAGE_MATSUMI_URL` | `matsumiUrl` | `http://127.0.0.1:4174` | Matsumi's address (must be local) |
+| `GARAGE_MATSUMI_URL` | `matsumiUrl` | The port Matsumi saved in `%LOCALAPPDATA%\JS Spec Matsumi\port` (once it answers as Matsumi), else `http://127.0.0.1:4174` | Matsumi's address (must be local). Setting it turns the saved-port lookup off |
 | `GARAGE_MATSUMI_RUNS` | `matsumiRuns` | `%APPDATA%\JS Spec Matsumi\runs.json` if it exists, else `../js-spec-matsumi/data/runs.json` | Matsumi's runs file, read when Matsumi is down (never written) |
 | `GARAGE_TUNE_LIB` | `tuneLib` | `../js-spec-tune/lib/tune.mjs` | Tune's maths file. If it's missing, the tune step says "Tune not found; open JS SPEC // TUNE" |
 | `GARAGE_TUNE_URL` | `tuneUrl` | `http://127.0.0.1:4181` | Where "Open in Tune" goes |
@@ -347,7 +348,7 @@ It only listens on `127.0.0.1`. Requests with any other `Host` header are refuse
 
 ## Privacy
 
-- Everything stays on your PC. Garage talks to Matsumi on `127.0.0.1` and reads Tune's maths file from disk. The **only** internet request it ever makes is the FH6 car list download, and only when you click "Get the FH6 car list" or run `npm run fh6`. It sends nothing about you: a plain GET with a generic User-Agent.
+- Everything stays on your PC. Garage talks to Matsumi on `127.0.0.1` (never a host named in Matsumi's port file: only the port number is read from it) and reads Tune's maths file from disk. The **only** internet request it ever makes is the FH6 car list download, and only when you click "Get the FH6 car list" or run `npm run fh6`. It sends nothing about you: a plain GET with a generic User-Agent.
 - Your history (`data/`) and your paths (`garage.local.json`, or anything named `*.local.*`) are git-ignored.
 - The only thing it ever sends anywhere is the opt-in "log this run" request to your own local Matsumi.
 
@@ -367,7 +368,7 @@ lib/rng.mjs            seeded RNG and the daily seed (shared with the browser)
 lib/classes.mjs        PI classes and the power-to-weight prior (shared with the browser)
 lib/time.mjs           time parsing/formatting, same as Matsumi's (shared with the browser)
 lib/store.mjs          JSON file store, atomic writes, daily backups
-lib/matsumi.mjs        read the board; the opt-in run logger
+lib/matsumi.mjs        find Matsumi (saved port, then 4174); read the board; the opt-in run logger
 lib/tunebridge.mjs     import Tune's maths and turn a build into Tune's input
 lib/links.mjs          the "Open in Tune" link with ?car=, and the Tailscale host rewrite (shared with the browser)
 lib/remote.mjs         Tailscale remote-access rule (shared by every JS Spec app)

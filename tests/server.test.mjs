@@ -410,6 +410,34 @@ test('when Matsumi is down, logging says so plainly', async () => {
   }
 });
 
+test('with a Matsumi locator, status and logging use the address it finds at that moment', async () => {
+  const s2 = await new Store(path.join(dir, 'located.json')).load();
+  await s2.updateSettings({ matsumiLogging: true });
+  await s2.addDraft({ ...structuredClone(played), id: 'located', matsumi: null, result: { realMs: 140_000, date: TODAY } });
+  await s2.addDraft({ ...structuredClone(played), id: 'located-down', matsumi: null, result: { realMs: 140_000, date: TODAY } });
+  let where = 'http://127.0.0.1:9'; // Matsumi not found yet
+  let asked = 0;
+  const locate = async () => { asked += 1; return where; };
+  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl: locate, today: () => TODAY });
+  const p = await listen(srv);
+  try {
+    assert.equal((await raw(p, '/api/status')).json.matsumiUrl, 'http://127.0.0.1:9');
+    const down = await raw(p, '/api/drafts/located-down/matsumi', { method: 'POST', headers: H });
+    assert.equal(down.status, 502);
+    assert.equal(down.json.error, 'Matsumi isn\'t running at http://127.0.0.1:9. Start it from the JS Spec hub, then try again.');
+
+    where = matsumiUrl; // Matsumi turns up (on the fake's port)
+    const before = matsumi.received.length;
+    assert.equal((await raw(p, '/api/status')).json.matsumiUrl, matsumiUrl);
+    const r = await raw(p, '/api/drafts/located/matsumi', { method: 'POST', headers: H });
+    assert.equal(r.status, 201);
+    assert.equal(matsumi.received.length - before, 1, 'the run went to the address found');
+    assert.equal(asked, 4, 'asked again each time, no restart');
+  } finally {
+    await close(srv);
+  }
+});
+
 test('matsumiRunFor builds the documented body', () => {
   const body = matsumiRunFor({ ...played, result: { realMs: 139_990, date: TODAY } });
   assert.equal(body.time, '2:19.990');
