@@ -1,4 +1,5 @@
 // The draft and the build: seeded RNG, daily deals, upgrade maths and the budget/PI limits.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

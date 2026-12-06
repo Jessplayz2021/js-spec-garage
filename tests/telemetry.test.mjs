@@ -1,5 +1,6 @@
 // FH6 Data Out: packet parsing, the 2-second sighting rule, de-duplication, caps, the 127.0.0.1
 // bind and the files it writes. Times are passed in, so no test waits on the clock.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';

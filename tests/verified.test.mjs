@@ -1,5 +1,6 @@
 // Verified FH6 data (js-spec-idm#32): the J50's real numbers, per-car swaps, the verified/estimated
 // labels, and docs/calibration.md matching the code.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

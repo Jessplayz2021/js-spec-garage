@@ -1,6 +1,7 @@
 // The screenshot watcher (temp folder, fake OCR), the parts data file and its J50 seed, the
 // Garage comparison, the capture settings, and the routes (PC-only writes, a read-only phone).
 // Windows OCR itself is never run here: every test injects the OCR runner.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -15,7 +16,8 @@ import { Capture, captureSettings, checkCaptureInput, DEFAULT_CAPTURE } from '..
 import { TelemetryRecorder } from '../lib/telemetry-udp.mjs';
 import { emptyParts, applySeed, addObservation, garageEquivalent, J50_SEED, partKeyOf } from '../lib/partsdata.mjs';
 import { Store } from '../lib/store.mjs';
-import { createServer, createBoard } from '../server.mjs';
+import { createBoard } from '../server.mjs';
+import { testServer } from './fixtures/test-server.mjs';
 import { loadTuneLib } from '../lib/tunebridge.mjs';
 import { parseRemote } from '../lib/remote.mjs';
 import { J50_SCREENS, screen } from './fixtures/shop-screens.mjs';
@@ -284,7 +286,7 @@ test('routes: the PC can change capture settings and links; the phone can only l
   await fs.writeFile(fh6File, JSON.stringify({ fetchedAt: '2026-12-01T00:00:00.000Z', cars: [{ name: '2017 Ferrari J50', stockPI: 772, stockClass: 'S1', type: 'Modern Supercars' }] }));
   const board = createBoard(async () => ({ available: false, source: 'none', runs: [], reason: 'No board in this test.' }), { ttlMs: 0 });
   const remote = parseRemote({ hosts: ['pc.tailnet.ts.net'], allowedLogins: ['me@example.com'] });
-  const srv = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, fh6File, capture, today: () => '2026-12-02' });
+  const srv = testServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, fh6File, capture, today: () => '2026-12-02' });
   const port = await listen(srv);
   t.after(() => new Promise((r) => srv.close(r)));
   const PC = { 'x-garage': '1' };
@@ -430,7 +432,7 @@ test('routes: without capture set up, the routes say so', async (t) => {
   const dataDir = await tmp(t);
   const store = await new Store(path.join(dataDir, 'garage.json')).load();
   const board = createBoard(async () => ({ available: false, source: 'none', runs: [], reason: 'No board in this test.' }), { ttlMs: 0 });
-  const srv = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')) });
+  const srv = testServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')) });
   const port = await listen(srv);
   t.after(() => new Promise((r) => srv.close(r)));
   assert.equal((await req(port, '/api/capture')).status, 503);

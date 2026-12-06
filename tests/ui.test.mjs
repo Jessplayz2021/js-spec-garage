@@ -1,4 +1,5 @@
 // Small checks on the page's own files, for layout rules the browser tests can't run here.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

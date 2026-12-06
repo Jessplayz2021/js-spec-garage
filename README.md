@@ -384,6 +384,9 @@ lib/jsonfile.mjs       small JSON files: atomic writes with rename retry, write 
 scripts/ocr.ps1        Windows.Media.Ocr on one image, printed as JSON lines
 public/                index.html, app.css, app.js - no framework, no build step
 tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
+tests/fixtures/no-real-apps.mjs  loaded by every test file: refuses any connection to ports 4173-4204
+                       or off this PC, and fails the file if one is tried
+tests/fixtures/test-server.mjs   testServer(): the server with Matsumi at the dead port 9 unless a test says otherwise
 ```
 
 ### API

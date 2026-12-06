@@ -1,5 +1,6 @@
 // The HTTP server: guards, the full draft -> build -> predict -> run flow, the Tune bridge,
 // reading the board, and the Matsumi logging request (against a local fake - never the real one).
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -8,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createServer, createBoard, loadLocalSettings } from '../server.mjs';
+import { createBoard, loadLocalSettings } from '../server.mjs';
+import { testServer } from './fixtures/test-server.mjs';
 import { Store } from '../lib/store.mjs';
 import { loadBoard, checkMatsumiUrl, matsumiRunFor, resolveMatsumiFile, defaultMatsumiFiles, matsumiAppDataFile, LEGACY_MATSUMI_FILE } from '../lib/matsumi.mjs';
 import { loadTuneLib, tuneInputFor, TUNE_MISSING, DEFAULT_TUNE_LIB } from '../lib/tunebridge.mjs';
@@ -74,7 +76,7 @@ before(async () => {
   matsumiUrl = `http://127.0.0.1:${matsumiPort}`;
   store = await new Store(path.join(dir, 'garage.json')).load();
   const board = createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE }), { ttlMs: 0 });
-  server = createServer({ store, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY });
+  server = testServer({ store, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY });
   port = await listen(server);
 });
 
@@ -283,7 +285,7 @@ test('two clicks at once still log the run to Matsumi only once', async () => {
   const s2 = await new Store(path.join(dir, 'twice.json')).load();
   await s2.updateSettings({ matsumiLogging: true });
   await s2.addDraft({ ...structuredClone(played), id: 'twice', matsumi: null, result: { realMs: 140_000, date: TODAY } });
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl });
   const p = await listen(srv);
   const before = matsumi.received.length;
   try {
@@ -297,7 +299,7 @@ test('two clicks at once still log the run to Matsumi only once', async () => {
 
 test('two daily lock-ins sent at once: only one is saved', async () => {
   const s2 = await new Store(path.join(dir, 'daily-race.json')).load();
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
   const p = await listen(srv);
   try {
     const d = (await raw(p, '/api/deal?mode=daily')).json.deal;
@@ -312,7 +314,7 @@ test('two daily lock-ins sent at once: only one is saved', async () => {
 
 test('binning a daily gives it up: it still counts, and the daily can\'t be played again', async () => {
   const s2 = await new Store(path.join(dir, 'daily-bin.json')).load();
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
   const p = await listen(srv);
   try {
     const d = (await raw(p, '/api/deal?mode=daily')).json.deal;
@@ -370,7 +372,7 @@ test('binning a daily gives it up: it still counts, and the daily can\'t be play
 test('two "Log it" requests at once: one result is saved, the other is a quiet 409', async () => {
   const s2 = await new Store(path.join(dir, 'log-twice.json')).load();
   await s2.addDraft({ ...structuredClone(played), id: 'log-twice', mode: 'free', result: null, matsumi: null });
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, today: () => TODAY });
   const p = await listen(srv);
   try {
     const out = await Promise.all([1, 2].map(() => raw(p, '/api/drafts/log-twice/result', { method: 'POST', headers: H, body: { time: '2:20.000' } })));
@@ -392,7 +394,7 @@ test('when Matsumi is down, logging says so plainly', async () => {
   await s2.updateSettings({ matsumiLogging: true });
   await s2.addDraft({ ...structuredClone(played), id: 'down', matsumi: null, result: { realMs: 140_000, date: TODAY } });
   const deadUrl = 'http://127.0.0.1:9'; // nothing listens on the discard port
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: deadUrl, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing.mjs')), matsumiUrl: deadUrl });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: deadUrl, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing.mjs')), matsumiUrl: deadUrl });
   const p = await listen(srv);
   try {
     const r = await raw(p, '/api/drafts/down/matsumi', { method: 'POST', headers: H });
@@ -418,7 +420,7 @@ test('with a Matsumi locator, status and logging use the address it finds at tha
   let where = 'http://127.0.0.1:9'; // Matsumi not found yet
   let asked = 0;
   const locate = async () => { asked += 1; return where; };
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl: locate, today: () => TODAY });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl: locate, today: () => TODAY });
   const p = await listen(srv);
   try {
     assert.equal((await raw(p, '/api/status')).json.matsumiUrl, 'http://127.0.0.1:9');
@@ -532,7 +534,7 @@ test('runs file precedence: GARAGE_MATSUMI_RUNS > matsumiRuns > first default on
 });
 
 test('a server with no board says so instead of dealing', async () => {
-  const srv = createServer({ store: await new Store(path.join(dir, 'empty.json')).load(), board: createBoard(async () => ({ available: false, source: null, runs: [], reason: 'No board.' })) });
+  const srv = testServer({ store: await new Store(path.join(dir, 'empty.json')).load(), board: createBoard(async () => ({ available: false, source: null, runs: [], reason: 'No board.' })) });
   const p = await listen(srv);
   try {
     const r = await raw(p, '/api/deal?mode=free');
@@ -580,7 +582,7 @@ async function startGarage(t, remote) {
   const d = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-remote-'));
   const st = await new Store(path.join(d, 'garage.json')).load();
   const board = createBoard(() => loadBoard({ url: matsumiUrl, file: FIXTURE }), { ttlMs: 0 });
-  const srv = createServer({ store: st, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY, remote });
+  const srv = testServer({ store: st, board, tune: () => loadTuneLib(FAKE_TUNE), matsumiUrl, tuneUrl: 'http://127.0.0.1:4181', today: () => TODAY, remote });
   const p = await listen(srv);
   t.after(async () => { await close(srv); await fs.rm(d, { recursive: true, force: true }); });
   return p;
@@ -690,7 +692,7 @@ test('"Open in Tune" carries the car as ?car=, the same input Tune\'s maths gets
   assert.deepEqual(t.json.input, t.json.sheet.input);
   const s2 = await new Store(path.join(dir, 'no-tune.json')).load();
   await s2.addDraft(structuredClone(played));
-  const srv = createServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing-tune.mjs')), matsumiUrl, today: () => TODAY });
+  const srv = testServer({ store: s2, board: createBoard(() => loadBoard({ url: null, file: FIXTURE })), tune: () => loadTuneLib(path.join(dir, 'missing-tune.mjs')), matsumiUrl, today: () => TODAY });
   const p = await listen(srv);
   try {
     const none = await raw(p, `/api/drafts/${played.id}/tune`);

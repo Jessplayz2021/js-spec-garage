@@ -1,5 +1,6 @@
 // Finding Matsumi: the port it saved (an untrusted file), checked against its GET /api/health,
 // then 4174. A fake fetch and temp port files only: never the real Matsumi, never the network.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

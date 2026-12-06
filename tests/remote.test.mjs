@@ -1,4 +1,5 @@
 // lib/remote.mjs is shared by every JS Spec app; this file is copied alongside it.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
