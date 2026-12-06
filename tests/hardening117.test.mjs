@@ -2,6 +2,7 @@
 // targets that aren't a plain "/path" never reach a page, and more proxy headers count as "came
 // through a proxy" (lib/remote.mjs, the same file as IDM's).
 
+import { DEAD_URL } from './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -10,7 +11,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer, createBoard } from '../server.mjs';
+import { createBoard } from '../server.mjs';
+import { testServer } from './fixtures/test-server.mjs';
 import { Store } from '../lib/store.mjs';
 import { loadBoard } from '../lib/matsumi.mjs';
 import { loadTuneLib } from '../lib/tunebridge.mjs';
@@ -20,8 +22,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 async function start(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garage-117-'));
   const store = await new Store(path.join(dir, 'garage.json')).load();
-  const board = createBoard(() => loadBoard({ file: path.join(HERE, 'fixtures', 'runs.json') }), { ttlMs: 0 });
-  const server = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), matsumiUrl: 'http://127.0.0.1:9', tuneUrl: 'http://127.0.0.1:9', today: () => '2026-12-05' });
+  const board = createBoard(() => loadBoard({ url: DEAD_URL, file: path.join(HERE, 'fixtures', 'runs.json') }), { ttlMs: 0 });
+  const server = testServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), matsumiUrl: 'http://127.0.0.1:9', tuneUrl: 'http://127.0.0.1:9', today: () => '2026-12-05' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { server.close(); await fs.rm(dir, { recursive: true, force: true }); });
   return server.address().port;

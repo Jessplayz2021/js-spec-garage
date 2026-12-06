@@ -2,6 +2,7 @@
 // change, the build and cap checks using it, the Data Out offer, the real-vs-predicted pairs, and
 // the routes (PC-only writes, a read-only phone). The board is the fixture file (no Matsumi), the
 // telemetry recorder is fed packets directly (no socket), and every request goes to 127.0.0.1.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -21,7 +22,8 @@ import { classForPi } from '../lib/classes.mjs';
 import { Store } from '../lib/store.mjs';
 import { Capture } from '../lib/capture.mjs';
 import { TelemetryRecorder } from '../lib/telemetry-udp.mjs';
-import { createServer, createBoard } from '../server.mjs';
+import { createBoard } from '../server.mjs';
+import { testServer } from './fixtures/test-server.mjs';
 import { loadTuneLib } from '../lib/tunebridge.mjs';
 import { parseRemote } from '../lib/remote.mjs';
 import { dashPacket } from './fixtures/dataout.mjs';
@@ -402,7 +404,7 @@ async function makeGarage(t, { matsumiUrl } = {}) {
   const capture = await new Capture({ dataDir: dir, store, platform: 'linux', home: dir, now: () => clock.now, recorder }).load();
   const board = createBoard(() => loadBoard({ url: '', file: FIXTURE }), { ttlMs: 0 });
   const remote = parseRemote({ hosts: ['pc.tailnet.ts.net'], allowedLogins: ['me@example.com'] });
-  const srv = createServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, capture, fh6File: path.join(dir, 'fh6-cars.json'), today: () => '2026-12-02', ...(matsumiUrl ? { matsumiUrl } : {}) });
+  const srv = testServer({ store, board, tune: () => loadTuneLib(path.join(HERE, 'fixtures', 'fake-tune.mjs')), remote, capture, fh6File: path.join(dir, 'fh6-cars.json'), today: () => '2026-12-02', ...(matsumiUrl ? { matsumiUrl } : {}) });
   const port = await new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
   t.after(async () => { await capture.stop(); await new Promise((r) => srv.close(r)); });
   const PC = { 'x-garage': '1' };

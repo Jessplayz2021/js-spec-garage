@@ -1,4 +1,5 @@
 // Re-spec: real builds from the board, new class targets, delta pricing and the anchored prediction.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

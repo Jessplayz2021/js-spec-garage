@@ -1,4 +1,5 @@
 // The JSON store: atomic writes, queued changes, refusing a broken file.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

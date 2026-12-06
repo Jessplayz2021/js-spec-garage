@@ -1,4 +1,5 @@
 // Scoring, streaks, achievements, the share card and the hub summary.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

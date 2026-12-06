@@ -443,7 +443,7 @@ function renderLobby(root) {
   ];
 
   if (!st) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', { text: 'The Garage server isn\'t answering. Is START-GARAGE.bat still open?' })));
-  else if (!st.board.available) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', {}, h('strong', { text: 'No Matsumi board to draft from. ' }), st.board.reason, ' Start JS SPEC // MATSUMI (START-MATSUMI.bat) and reload.')));
+  else if (!st.board.available) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', {}, h('strong', { text: 'No Matsumi board to draft from. ' }), st.board.reason, ' Start JS SPEC // MATSUMI from the JS Spec hub, then reload.')));
   else if (st.board.source === 'file') kids.push(h('div', { class: 'notice' }, icon('flag'), h('div', { text: `Matsumi isn't running, so your board was read straight from its runs file (read-only). Drafting works; logging runs to Matsumi needs it running.` })));
 
   kids.push(modePicker());

@@ -1,4 +1,5 @@
 // From stock: the stock specs store, the FH6 list importer, the stock pool, and the server routes.
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -13,7 +14,8 @@ import { stockPool, classWeights } from '../lib/stockpool.mjs';
 import { boardCars } from '../lib/cars.mjs';
 import { deal, cheapestBuild, computeBuild, limitsFor } from '../lib/garage.mjs';
 import { Store } from '../lib/store.mjs';
-import { createServer, createBoard } from '../server.mjs';
+import { createBoard } from '../server.mjs';
+import { testServer } from './fixtures/test-server.mjs';
 import { loadBoard } from '../lib/matsumi.mjs';
 import { loadTuneLib } from '../lib/tunebridge.mjs';
 
@@ -285,7 +287,7 @@ before(async () => {
   fetches = [];
   const fakeFetch = async (url, init) => { fetches.push([url, init.headers['user-agent']]); return { ok: true, status: 200, text: async () => SAMPLE }; };
   const board = createBoard(() => loadBoard({ url: null, file: FIXTURE }), { ttlMs: 0 });
-  server = createServer({ store, board, tune: () => loadTuneLib(path.join(dir, 'none.mjs')), today: () => '2026-11-28', fh6File: path.join(dir, 'fh6-cars.json'), fh6Fetch: fakeFetch });
+  server = testServer({ store, board, tune: () => loadTuneLib(path.join(dir, 'none.mjs')), today: () => '2026-11-28', fh6File: path.join(dir, 'fh6-cars.json'), fh6Fetch: fakeFetch });
   port = await listen(server);
 });
 after(() => close(server));

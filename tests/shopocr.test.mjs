@@ -1,5 +1,6 @@
 // The upgrade-shop screenshot reader: OCR lines in, a parts observation out. Fixtures are text
 // built from the Ferrari J50 rows in js-spec-idm#32 (tests/fixtures/shop-screens.mjs).
+import './fixtures/no-real-apps.mjs'; // never a real app or the internet
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
