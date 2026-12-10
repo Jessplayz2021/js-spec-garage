@@ -3,7 +3,7 @@
 // nothing from your board (car names) or typed in can ever be read as markup.
 import { resolveOptions, computeBuild, stockChoices, startChoices, limitsFor, lockProblem, partCost, aspirationLabel, JS_SPEC } from '/lib/garage.mjs';
 import { formatTime, parseTime } from '/lib/time.mjs';
-import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL } from '/lib/achievements.mjs';
+import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL, callRecord } from '/lib/achievements.mjs';
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
 import { localAppHref, tuneHref } from '/lib/links.mjs';
@@ -67,6 +67,7 @@ const tenth = (ms) => {
   const t = Math.round(ms / 100);
   return `${Math.floor(t / 600)}:${String(((t % 600) / 10).toFixed(1)).padStart(4, '0')}`;
 };
+const metric = (k, v, note) => h('div', { class: 'metric' }, h('span', { text: k }), h('strong', { text: v }), note ? h('small', { text: note }) : null);
 const gameTag = (game) => h('span', { class: `tag game-${game ?? 'classic'}`, text: game === 'respec' ? 'RE-SPEC' : game === 'stock' ? 'STOCK' : 'CLASSIC' });
 
 function h(tag, attrs = {}, ...kids) {
@@ -1398,7 +1399,7 @@ function renderRun(root, d, raw = d) {
     h('div', { class: 'stack' },
       h('section', { class: 'panel panel-pad' },
         h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'TROPHIES THIS RUN' }), h('h2', { text: achs.length ? `${achs.length} earned` : 'None this time' })), h('a', { class: 'link-btn', href: '#trophies', text: 'All trophies' })),
-        achs.length ? h('div', { class: 'ach-grid' }, achEls) : h('p', { text: 'Beat the prediction, nail it to the tenth, or build JS Spec to start collecting.' })),
+        achs.length ? h('div', { class: 'ach-grid' }, achEls) : h('p', { text: 'Beat the prediction, land within 0.25 s of it, or build JS Spec to start collecting.' })),
       h('section', { class: 'panel panel-pad' },
         h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'ON YOUR REAL BOARD' }), h('h2', { text: `#${r.placement.overall} overall · #${r.placement.classPos} in ${r.placement.cls}` }))),
         matsumi))));
@@ -1503,34 +1504,109 @@ async function logToMatsumi(d) {
 
 // ---------- history ----------
 
+const HISTORY_KEY = 'js-spec-garage:history-filter';
+const HISTORY_FILTERS = [['all', 'All'], ['respec', 'Re-spec'], ['stock', 'From stock'], ['waiting', 'Not run yet']];
+/** Which drafts a History filter keeps. */
+const keepFor = (filter) => (d) => (filter === 'respec' || filter === 'stock' ? d.game === filter : filter === 'waiting' ? !d.result : true);
+const pct = (x) => `${Math.round(x * 100)}%`;
+const achievementNames = (ids = []) => ids.map((id) => ACHIEVEMENTS.find((a) => a.id === id)).filter(Boolean);
+
 async function renderHistory(root) {
   await refreshDrafts();
   const head = h('div', { class: 'page-head' }, h('div', {},
     h('div', { class: 'eyebrow', text: 'RECORDS / EVERY DRAFT' }),
     h('h1', {}, 'The ', h('span', { text: 'logbook.' })),
-    h('p', { text: 'Every draft you locked in, newest first. Click one to see the prediction, the tune and the result.' })));
+    h('p', { text: 'Every draft you locked in, newest first, and how the model\'s calls have held up against your real runs. Pick a car to see its prediction, tune and result.' })));
   if (!state.drafts.length) {
-    root.replaceChildren(head, h('div', { class: 'panel empty' }, h('strong', { text: 'No drafts yet.' }), 'Deal yourself in from the ', h('a', { class: 'link-btn', href: '#play', text: 'garage' }), '.'));
+    root.replaceChildren(head, h('div', { class: 'panel empty' }, h('strong', { text: 'No drafts yet.' }), 'Deal yourself in from the ', h('a', { class: 'link-btn', href: '#play', text: 'garage' }), '. Lock in a build, run it, and your calling record starts here.'));
     return;
   }
-  const rows = state.drafts.map((d) => {
+  let filter = HISTORY_FILTERS.some(([id]) => id === store.get(HISTORY_KEY)) ? store.get(HISTORY_KEY) : 'all';
+  const body = h('div', { class: 'stack' });
+  const draw = () => {
+    const shown = state.drafts.filter(keepFor(filter));
+    body.replaceChildren(
+      filter === 'waiting' || !shown.length ? null : recordPanel(callRecord(shown), filter),
+      shown.length ? historyTable(shown) : h('div', { class: 'panel empty' }, h('strong', { text: 'Nothing here yet.' }), filter === 'waiting' ? 'Every draft you locked in has a real time.' : `No ${filter === 'stock' ? 'From stock' : 'Re-spec'} drafts so far.`));
+  };
+  const filters = h('div', { class: 'seg history-filter', role: 'radiogroup', 'aria-label': 'Show drafts' }, HISTORY_FILTERS.map(([id, label]) => {
+    const n = state.drafts.filter(keepFor(id)).length;
+    const r = h('input', { type: 'radio', name: 'history-filter', value: id, id: `hf-${id}` });
+    r.checked = id === filter;
+    r.addEventListener('change', () => { filter = id; store.set(HISTORY_KEY, id); draw(); });
+    return h('label', { for: `hf-${id}` }, r, h('span', {}, label, h('b', { class: 'seg-count', text: String(n) })));
+  }));
+  draw();
+  root.replaceChildren(head, filters, body);
+}
+
+/** "How good are the calls?": the band against its 8-in-10 aim, the typical miss, the lean and recent form. */
+function recordPanel(rec, filter) {
+  const scope = filter === 'respec' ? 'RE-SPEC' : filter === 'stock' ? 'FROM STOCK' : 'EVERY GAME';
+  const kicker = h('span', { class: 'panel-kicker', text: `THE CALLING RECORD / ${scope}` });
+  if (!rec.runs) {
+    return h('section', { class: 'panel panel-pad record', 'aria-labelledby': 'record-title' },
+      kicker, h('h2', { id: 'record-title', text: 'No real runs yet' }), h('p', { class: 'record-verdict', text: rec.verdict }));
+  }
+  const best = rec.bestCall;
+  const split = filter === 'all' && rec.byGame.respec && rec.byGame.stock
+    ? h('p', { class: 'record-split' }, [['respec', 'Re-spec'], ['stock', 'From stock']].map(([g, label], i) => {
+      const t = rec.byGame[g];
+      return [i ? ' · ' : '', h('b', { text: label }), `: ${t.inBand} of ${t.runs} in the band, typical miss ${secs(t.typicalMissMs)}`];
+    }))
+    : null;
+  const recent = rec.recent;
+  const form = h('ol', { class: 'form-strip', 'aria-label': `Last ${recent.length} run${recent.length === 1 ? '' : 's'}, oldest first` }, recent.map((r) => {
+    const size = Math.min(1, Math.abs(r.deltaMs) / (2 * r.bandMs));
+    const li = h('li', { class: `form-bar ${r.beat ? 'beat' : 'missed'}${Math.abs(r.deltaMs) <= r.bandMs ? ' in-band' : ''}`, title: `${r.car}: ${formatDelta(r.deltaMs)} · ${r.grade}` },
+      h('span', { class: 'visually-hidden', text: `${r.car}: ${formatDelta(r.deltaMs)}, ${r.grade.toLowerCase()}` }));
+    li.style.setProperty('--size', size.toFixed(3));
+    return li;
+  }));
+  return h('section', { class: 'panel panel-pad record', 'aria-labelledby': 'record-title' },
+    kicker,
+    h('h2', { id: 'record-title', text: `${rec.inBand} of ${rec.runs} run${rec.runs === 1 ? '' : 's'} inside the band` }),
+    h('p', { class: 'record-verdict', text: [rec.verdict, rec.lean].filter(Boolean).join(' ') }),
+    h('div', { class: 'metric-grid record-grid' },
+      metric('IN THE BAND', pct(rec.inBandRate), 'The band aims for 80%'),
+      metric('TYPICAL MISS', secs(rec.typicalMissMs), 'Median gap, real to predicted'),
+      metric('BEAT IT', `${rec.beat} of ${rec.runs}`, `${pct(rec.beatRate)} of your runs`),
+      metric('ACCURACY', rec.avgAccuracy === null ? '—' : String(rec.avgAccuracy), 'Average, out of 100')),
+    h('div', { class: 'record-row' },
+      h('div', {},
+        h('span', { class: 'panel-kicker', text: 'RECENT FORM' }),
+        form,
+        h('small', { class: 'form-legend' }, h('span', { class: 'key beat' }), 'beat it ', h('span', { class: 'key missed' }), 'slower · taller is further off · solid is inside the band')),
+      h('div', {},
+        h('span', { class: 'panel-kicker', text: 'GRADES' }),
+        h('ul', { class: 'grade-list' }, Object.entries(rec.grades).map(([g, n]) => h('li', {}, h('span', { text: g }), h('b', { text: String(n) })))))),
+    best ? h('p', { class: 'record-best' }, 'Best call: ', h('a', { class: 'link-btn', href: `#d/${best.id}/run`, text: best.car }), `, ${formatDelta(best.deltaMs)} (${best.grade.toLowerCase()}).`) : null,
+    split);
+}
+
+function historyTable(drafts) {
+  const rows = drafts.map((d) => {
     const r = d.result;
-    const tr = h('tr', { class: 'row', tabindex: '0', onclick: () => go(`d/${d.id}/${r ? 'run' : 'predict'}`), onkeydown: (e) => { if (e.key === 'Enter') go(`d/${d.id}/${r ? 'run' : 'predict'}`); } },
-      h('td', { class: 't', text: d.date }),
-      h('td', {}, h('span', { class: d.mode === 'daily' ? 'tag hot' : 'tag', text: d.mode === 'daily' ? 'DAILY' : 'FREE' })),
-      h('td', {}, gameTag(d.game)),
-      h('td', { class: 'car', text: d.car.car }),
-      h('td', {}, classChip(d.cap.cls, d.cap.pi)),
-      h('td', {}, piChip(draftWithRealPi(d).build)),
-      h('td', { class: 't', text: `${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` }),
-      h('td', { class: 't', text: r ? formatTime(r.realMs) : '—' }),
-      h('td', {}, r ? h('span', { class: r.beat ? 'd-good' : 'd-bad', text: formatDelta(r.deltaMs) }) : h('span', { class: 'tag', text: 'NOT RUN' })),
-      h('td', { class: 'icons', title: (r?.achievements ?? []).map((id) => ACHIEVEMENTS.find((a) => a.id === id)?.title).join(', ') }, (r?.achievements ?? []).map((id) => ACHIEVEMENTS.find((a) => a.id === id)?.icon ?? '').join('')));
-    return tr;
+    const href = `#d/${d.id}/${r ? 'run' : 'predict'}`;
+    const trophies = achievementNames(r?.achievements);
+    // The car's name is the link (keyboard, screen readers); a click anywhere else on the row works too.
+    return h('tr', { class: 'row', onclick: (e) => { if (!e.target.closest('a')) location.hash = href.slice(1); } },
+      h('td', { class: 't h-when', text: d.date }),
+      h('td', { class: 'h-mode' }, h('span', { class: d.mode === 'daily' ? 'tag hot' : 'tag', text: d.mode === 'daily' ? 'DAILY' : 'FREE' })),
+      h('td', { class: 'h-game' }, gameTag(d.game)),
+      h('td', { class: 'car' }, h('a', { class: 'row-link', href, text: d.car.car })),
+      h('td', { class: 'h-target' }, classChip(d.cap.cls, d.cap.pi)),
+      h('td', { class: 'h-build' }, piChip(draftWithRealPi(d).build)),
+      h('td', { class: 't h-predicted', 'data-label': 'Predicted', text: `${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` }),
+      h('td', { class: 't h-real', 'data-label': 'Real', text: r ? formatTime(r.realMs) : '—' }),
+      h('td', { class: 'h-delta', 'data-label': 'Δ' }, r ? h('span', { class: r.beat ? 'd-good' : 'd-bad', text: formatDelta(r.deltaMs) }) : h('span', { class: 'tag', text: 'NOT RUN' })),
+      h('td', { class: 'icons', title: trophies.map((a) => a.title).join(', ') || null },
+        trophies.length ? [h('span', { 'aria-hidden': 'true', text: trophies.map((a) => a.icon).join('') }), h('span', { class: 'visually-hidden', text: trophies.map((a) => a.title).join(', ') })] : null));
   });
-  root.replaceChildren(head, h('section', { class: 'panel panel-pad' }, h('div', { class: 'table-wrap' }, h('table', { class: 'history' },
+  return h('section', { class: 'panel panel-pad' }, h('div', { class: 'table-wrap' }, h('table', { class: 'history drafts-table' },
+    h('caption', { class: 'visually-hidden', text: 'Your drafts, newest first' }),
     h('thead', {}, h('tr', {}, ['DATE', 'MODE', 'GAME', 'CAR', 'TARGET', 'BUILD', 'PREDICTED', 'REAL', 'Δ', 'TROPHIES'].map((t) => h('th', { scope: 'col', text: t })))),
-    h('tbody', {}, rows)))));
+    h('tbody', {}, rows))));
 }
 
 // ---------- trophies ----------
@@ -1568,8 +1644,6 @@ async function renderModel(root) {
   }
   const { model, curve } = data;
   const m = model.metrics;
-  const metric = (k, v, note) => h('div', { class: 'metric' }, h('span', { text: k }), h('strong', { text: v }), note ? h('small', { text: note }) : null);
-
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
       h('div', { class: 'eyebrow', text: `REFERENCE / ${model.n} REAL RUNS` }),

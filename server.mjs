@@ -13,7 +13,7 @@ import { fitModel, predict, predictRespec, placement, curvePoints, bandAt } from
 import { stockPool, classWeights } from './lib/stockpool.mjs';
 import { specKey } from './lib/stockspecs.mjs';
 import { loadFh6, saveFh6, fetchFh6Page, fh6Facets, guessDrivetrain, DEFAULT_FH6_FILE } from './lib/fh6.mjs';
-import { scoreRun, streaks, earnedAchievements, summary } from './lib/achievements.mjs';
+import { scoreRun, streaks, earnedAchievements, summary, callRecord } from './lib/achievements.mjs';
 import { dailySeed, randomSeed, isSeed, isDate, localDate, hashString } from './lib/rng.mjs';
 import { parseTime } from './lib/time.mjs';
 import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, matsumiLocator, DEFAULT_MATSUMI_URL } from './lib/matsumi.mjs';
@@ -469,7 +469,8 @@ export function createServer({
     // ---- drafts ----
     if (parts[1] === 'drafts' && parts.length === 2) {
       if (method === 'GET') {
-        return send(res, 200, { drafts: store.drafts.slice().reverse(), summary: summary(store.drafts), unlocked: store.unlocked });
+        // record: how the model's calls have held up against your real runs (the History page).
+        return send(res, 200, { drafts: store.drafts.slice().reverse(), summary: summary(store.drafts), record: callRecord(store.drafts), unlocked: store.unlocked });
       }
       if (method === 'POST') {
         const input = await readJson(req);

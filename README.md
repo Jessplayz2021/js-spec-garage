@@ -17,6 +17,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **Stock specs** for each car (class, PI, drivetrain, optional power and weight), filled in from the FH6 list or by you, once per car.
 - **A starting tune** for the exact build, using JS SPEC // TUNE's maths (when Tune is installed next to it).
 - **Scoring, streaks and 15 trophies** once you log the real time, plus a copyable result card.
+- **The calling record** on the History page: how the model's calls have held up against your real runs (how many landed inside the band, the typical miss, which way it leans, recent form), for every game or just one.
 - **About the model:** the curve, its error on your board and every run, live.
 - **The game's own PI** on a build, when it differs from Garage's prediction: it drives the class and cap checks, with Garage's figure and the gap beside it. See [Real PI from the game](#real-pi-from-the-game).
 - **Verified FH6 data:** real part prices and PI for cars that have been measured in the game, used instead of Garage's estimates and labelled ✓ verified or ≈ estimated on every option. Swaps are per car. See [Verified FH6 data](#verified-fh6-data).
@@ -105,6 +106,20 @@ Then pick **Daily draft** (`D`) or **Free draft** (`F`).
 
 4. **Tune.** A full starting setup for this exact build, from JS SPEC // TUNE's maths in its JS Spec style. "Open in Tune" opens Tune with this car filled in: the link carries `?car=`, the same input object Garage gives Tune's maths, as URI-encoded JSON (kept under 2 KB; a very long name is cut, then optional fields go). A copy of Tune too old to read it just opens empty, so the car numbers are also shown at the top.
 5. **Run it.** Set the time in the game and type it in (`2:19.990`, `2.19.990` or `139.99` all work). You get the gap, a grade (Bullseye, In the band, Close or Way off), accuracy, points, your streak and any trophies earned. **Copy result** gives you a short text card to send to a mate. History records the mode of every draft.
+
+### History and the calling record
+
+**History** lists every draft you locked in, newest first. Pick a car to open its prediction, tune and result. The chips at the top show **All**, **Re-spec**, **From stock** or **Not run yet**, and Garage remembers the last one you picked.
+
+Above the list, **the calling record** says how good the model's calls have been on the drafts shown:
+
+- **In the band:** how many real runs landed inside their own ± band. The band is built to hold about 8 runs in 10, so the record says whether it's *honest* (70–90%), *too tight* for you (under 70%) or *playing safe* (over 90%). Under 5 runs it just says it's early days.
+- **Typical miss:** the median gap between the real time and the call. **Beat it** and **accuracy** are the same numbers the result screen gives, added up.
+- **The lean:** from 5 runs, whether it usually calls you slow (you run quicker than predicted) or quick, once the typical run is 0.5 s or more one way.
+- **Recent form:** your last 10 runs, oldest first. A bar down from the line means you beat the call, a bar up means you were slower, taller is further off (up to two bands), and a solid bar landed inside the band.
+- The **grade** spread, your **best call**, and on **All** a Re-spec against From stock split.
+
+A daily you gave up is left out, as it is everywhere else. On a phone each draft is a small card, so the predicted time, the real one and the gap fit without scrolling sideways.
 
 The **Stock specs** page lists every car you've entered (edit or delete), your board cars that still need specs, and the FH6 list: when it was fetched, a search to fix a car's details, and the button to get or update it.
 
@@ -362,7 +377,7 @@ lib/realpi.mjs         the game's own PI on a build: checks, staleness, the Data
 lib/stockspecs.mjs     stock-spec validation (shared with the browser)
 lib/stockpool.mjs      the From-stock pool: FH6 list + your stock specs + board cars to fill in
 lib/fh6.mjs            FH6 car list: parser, drivetrain guess, download, atomic save, CLI (npm run fh6)
-lib/achievements.mjs   scoring, streaks, trophies, share card, hub summary (shared with the browser)
+lib/achievements.mjs   scoring, streaks, trophies, share card, the calling record, hub summary (shared with the browser)
 lib/cars.mjs           car sheets from your board runs (drivetrain/weight/layout lookups)
 lib/rng.mjs            seeded RNG and the daily seed (shared with the browser)
 lib/classes.mjs        PI classes and the power-to-weight prior (shared with the browser)
@@ -398,7 +413,7 @@ tests/fixtures/test-server.mjs   testServer(): the server with Matsumi at the de
 | `GET /api/status` | Board, Tune and settings status |
 | `GET /api/deal?mode=daily\|free&game=respec\|stock[&seed=n][&board=1][&type=][&country=][&decade=]` | Deal a round (the extras are From stock only) |
 | `GET /api/model` | The fitted model, its error and the curve |
-| `GET /api/drafts` / `POST /api/drafts` | History / lock in `{ mode, game, seed, date, car, choices, opts, realPiAt? }` (rechecked on the server; `realPiAt` takes the game's PI along when the page showed it as current) |
+| `GET /api/drafts` / `POST /api/drafts` | History (with `summary` and `record`, the calling record) / lock in `{ mode, game, seed, date, car, choices, opts, realPiAt? }` (rechecked on the server; `realPiAt` takes the game's PI along when the page showed it as current) |
 | `GET` / `DELETE /api/drafts/:id` | One draft / bin it (a free draft is deleted; a daily is kept as `binned: true` so it still counts as that day's go, and is left out of everything else) |
 | `GET /api/drafts/:id/tune` | Starting tune from Tune's maths, plus `input` (the car in Tune's shape, for the `?car=` link) |
 | `POST /api/drafts/:id/result` | `{ time }`: the real run, scored |
