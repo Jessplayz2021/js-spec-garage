@@ -114,7 +114,7 @@ test('only the fixed list of files is served, with a strict CSP', async () => {
   assert.equal(home.status, 200);
   assert.match(home.headers['content-security-policy'], /default-src 'self'.*script-src 'self'.*frame-ancestors 'none'/);
   assert.equal(home.headers['x-content-type-options'], 'nosniff');
-  for (const p of ['/app.js', '/app.css', '/favicon.svg', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs', '/lib/links.mjs']) assert.equal((await raw(port, p)).status, 200, p);
+  for (const p of ['/app.js', '/app.css', '/menu.css', '/pages.css', '/favicon.svg', '/cars/z-tune.png', '/cars/m-spec.png', '/fonts/saira-600.woff2', '/fonts/saira-800.woff2', '/fonts/OFL.txt', '/lib/garage.mjs', '/lib/time.mjs', '/lib/achievements.mjs', '/lib/links.mjs']) assert.equal((await raw(port, p)).status, 200, p);
   for (const p of ['/server.mjs', '/package.json', '/lib/store.mjs', '/lib/model.mjs', '/data/garage.json', '/tests/fixtures/runs.json', '/..%2fserver.mjs', '/public/index.html']) {
     assert.equal((await raw(port, p)).status, 404, p);
   }

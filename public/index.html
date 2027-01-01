@@ -3,10 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0e1113" />
+  <meta name="theme-color" content="#06122e" />
   <meta name="description" content="JS SPEC GARAGE DRAFT - re-spec a build from your own Matsumi board, or build a stock car, and beat the prediction." />
   <title>JS SPEC // GARAGE DRAFT</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+  <link rel="stylesheet" href="/menu.css" />
+  <link rel="stylesheet" href="/pages.css" />
   <link rel="stylesheet" href="/app.css" />
   <script type="module" src="/app.js"></script>
 </head>
@@ -33,48 +35,28 @@
 </svg>
 
 <div class="app-shell">
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="brand-mark">G<span>.</span></div>
-      <div class="brand-text"><strong>JS SPEC</strong><span>G A R A G E <i> / DRAFT</i></span></div>
+  <header class="topbar">
+    <a class="brand" href="#play">Garage Draft</a>
+    <nav class="nav" aria-label="Pages">
+      <a class="nav-item" href="#play" data-view="play">Draft<span class="nav-extra" id="nav-streak"></span></a>
+      <a class="nav-item" href="#history" data-view="history">History<span class="nav-extra" id="nav-count"></span></a>
+      <a class="nav-item" href="#trophies" data-view="trophies">Trophies<span class="nav-extra" id="nav-trophies"></span></a>
+      <a class="nav-item" href="#stock" data-view="stock">Stock specs<span class="nav-extra" id="nav-specs"></span></a>
+      <a class="nav-item" href="#parts" data-view="parts">Parts data</a>
+      <a class="nav-item" href="#telemetry" data-view="telemetry">Telemetry</a>
+      <a class="nav-item" href="#model" data-view="model">The model</a>
+      <a class="nav-item" href="#settings" data-view="settings">Settings</a>
+    </nav>
+    <div class="top-actions">
+      <span class="top-summary" id="top-summary"></span>
+      <span class="top-credits" id="top-credits" hidden></span>
+      <button class="action-btn" type="button" id="top-daily">Daily draft</button>
     </div>
-    <div class="workspace"><span class="pip"></span><div><strong>JS SPEC BUILD</strong><small>Front grip. Rear problems.</small></div></div>
-    <div class="nav-label">PLAY</div>
-    <nav class="nav" aria-label="Play">
-      <a class="nav-item" href="#play" data-view="play"><svg class="ico" aria-hidden="true"><use href="#i-cards"/></svg><span>Draft</span><span class="nav-extra" id="nav-streak"></span></a>
-    </nav>
-    <div class="nav-label nav-label-second">RECORDS</div>
-    <nav class="nav" aria-label="Records">
-      <a class="nav-item" href="#history" data-view="history"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><span>History</span><span class="nav-extra" id="nav-count"></span></a>
-      <a class="nav-item" href="#trophies" data-view="trophies"><svg class="ico" aria-hidden="true"><use href="#i-trophy"/></svg><span>Trophies</span><span class="nav-extra" id="nav-trophies"></span></a>
-    </nav>
-    <div class="nav-label nav-label-second">REFERENCE</div>
-    <nav class="nav" aria-label="Reference">
-      <a class="nav-item" href="#stock" data-view="stock"><svg class="ico" aria-hidden="true"><use href="#i-book"/></svg><span>Stock specs</span><span class="nav-extra" id="nav-specs"></span></a>
-      <a class="nav-item" href="#parts" data-view="parts"><svg class="ico" aria-hidden="true"><use href="#i-wrench"/></svg><span>Parts data</span></a>
-      <a class="nav-item" href="#telemetry" data-view="telemetry"><svg class="ico" aria-hidden="true"><use href="#i-bolt"/></svg><span>Telemetry</span></a>
-      <a class="nav-item" href="#model" data-view="model"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg><span>About the model</span></a>
-      <a class="nav-item" href="#settings" data-view="settings"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></a>
-    </nav>
-    <div class="sidebar-bottom">
-      <div class="side-head"><span class="pip small"></span>LOCAL ONLY<span class="side-version">v1.1</span></div>
-      <small id="side-board">Reading your board…</small>
-    </div>
-  </aside>
-
-  <div class="main-area">
-    <header class="topbar">
-      <div class="breadcrumb">GARAGE <b>/</b> <strong id="crumb">DRAFT</strong></div>
-      <div class="top-actions">
-        <span class="top-summary" id="top-summary"></span>
-        <button class="action-btn" type="button" id="top-daily"><svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg><span>Daily draft</span></button>
-      </div>
-    </header>
-    <main class="content" id="view" tabindex="-1">
-      <div class="loading"><span class="spinner"></span>Rolling it out of the garage…</div>
-    </main>
-    <footer class="footer"><span>JS SPEC <b>//</b> GARAGE DRAFT · FRONT GRIP. REAR PROBLEMS.</span><span><span class="pip small"></span>jsspec.uk</span></footer>
-  </div>
+  </header>
+  <main class="content" id="view" tabindex="-1">
+    <div class="loading"><span class="spinner"></span>Rolling it out of the garage…</div>
+  </main>
+  <footer class="footer"><span>JS SPEC // GARAGE DRAFT v1.1. Front grip. Rear problems.</span><span id="side-board">Reading your board…</span></footer>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
