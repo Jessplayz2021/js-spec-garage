@@ -15,6 +15,12 @@ import { provenanceOf, carDataLine } from '/lib/verified.mjs';
 const PLAY_KEY = 'js-spec-garage:play';
 const GAME_KEY = 'js-spec-garage:game';
 const OPTS_KEY = 'js-spec-garage:stock-opts';
+const CAR_KEY = 'js-spec-garage:showroom';
+/** The cars you can have on the turntable. Each has 36 pictures, one every 10 degrees (public/cars). */
+const SHOWROOM = [
+  { id: 'z-tune', name: 'Skyline GT-R Z-tune', short: 'Z-tune', paint: 'Midnight Purple III' },
+  { id: 'm-spec', name: 'Skyline GT-R M-Spec', short: 'M-Spec', paint: 'Silica Breath' },
+];
 const NO_OPTS = { board: false, type: '', country: '', decade: '' };
 const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -41,15 +47,15 @@ const state = {
 };
 
 const VIEWS = {
-  play: { title: 'DRAFT', render: renderPlay },
-  draft: { title: 'DRAFT', render: renderDraft },
-  history: { title: 'HISTORY', render: renderHistory },
-  trophies: { title: 'TROPHIES', render: renderTrophies },
-  model: { title: 'ABOUT THE MODEL', render: renderModel },
-  stock: { title: 'STOCK SPECS', render: renderStock },
-  settings: { title: 'SETTINGS', render: renderSettings },
-  telemetry: { title: 'TELEMETRY', render: renderTelemetry },
-  parts: { title: 'PARTS DATA', render: renderParts },
+  play: { title: 'Draft', render: renderPlay },
+  draft: { title: 'Draft', render: renderDraft },
+  history: { title: 'History', render: renderHistory },
+  trophies: { title: 'Trophies', render: renderTrophies },
+  model: { title: 'About the model', render: renderModel },
+  stock: { title: 'Stock specs', render: renderStock },
+  settings: { title: 'Settings', render: renderSettings },
+  telemetry: { title: 'Telemetry', render: renderTelemetry },
+  parts: { title: 'Parts data', render: renderParts },
 };
 
 // ---------- helpers ----------
@@ -68,7 +74,7 @@ const tenth = (ms) => {
   return `${Math.floor(t / 600)}:${String(((t % 600) / 10).toFixed(1)).padStart(4, '0')}`;
 };
 const metric = (k, v, note) => h('div', { class: 'metric' }, h('span', { text: k }), h('strong', { text: v }), note ? h('small', { text: note }) : null);
-const gameTag = (game) => h('span', { class: `tag game-${game ?? 'classic'}`, text: game === 'respec' ? 'RE-SPEC' : game === 'stock' ? 'STOCK' : 'CLASSIC' });
+const gameTag = (game) => h('span', { class: `tag game-${game ?? 'classic'}`, text: game === 'respec' ? 'Re-spec' : game === 'stock' ? 'Stock' : 'Classic' });
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -104,7 +110,7 @@ function icon(id) {
 const classChip = (cls, pi) => h('span', { class: `class-chip c-${cls}` }, pi ? `${cls} ${pi}` : cls);
 /** A build's class chip, marked GAME when its PI is the game's own (Garage's figure and the gap on hover). */
 const piChip = (b) => (b.piSource === 'game'
-  ? h('span', { class: 'pi-game', title: `Game ${b.pi} · Garage said ${b.predictedPi} (${signedPi(b.piGap)})` }, classChip(b.piClass, b.pi), h('span', { class: 'tag game-pi', text: 'GAME' }))
+  ? h('span', { class: 'pi-game', title: `Game ${b.pi} · Garage said ${b.predictedPi} (${signedPi(b.piGap)})` }, classChip(b.piClass, b.pi), h('span', { class: 'tag game-pi', text: 'Game' }))
   : classChip(b.piClass, b.pi));
 
 function dtTag(car) {
@@ -166,7 +172,7 @@ async function copyText(text) {
 function confetti() {
   if (reduced()) return;
   const layer = $('#fx');
-  const colours = ['#f2a65a', '#ffd27a', '#9fd987', '#8fb3d9', '#f4f3f2', '#d9893e'];
+  const colours = ['#ffe11a', '#3ec9ff', '#e5161f', '#ffffff', '#8a2be2', '#6ff0a0'];
   for (let i = 0; i < 70; i++) {
     const bit = h('i', { class: 'confetti' });
     bit.style.left = `${Math.random() * 100}vw`;
@@ -230,14 +236,14 @@ const draftById = (id) => state.drafts.find((d) => d.id === id) ?? null;
 
 function updateChrome() {
   const sum = state.summary;
-  $('#nav-count').textContent = sum ? String(sum.drafts).padStart(2, '0') : '';
+  $('#nav-count').textContent = sum ? String(sum.drafts) : '';
   $('#nav-trophies').textContent = `${Object.keys(state.unlocked ?? {}).length}/${ACHIEVEMENTS.length}`;
   $('#nav-streak').textContent = sum?.streak ? `🔥${sum.streak}` : '';
   $('#nav-specs').textContent = state.status?.stock?.fh6?.available ? 'FH6' : state.status?.stock?.specs ? String(state.status.stock.specs) : '';
   const top = $('#top-summary');
   top.replaceChildren();
   if (sum && sum.drafts) {
-    top.append('Streak ', h('b', { text: String(sum.streak) }), ' · best beat ', h('b', { text: sum.bestBeat ?? '—' }), ` · ${sum.finished}/${sum.drafts} run`);
+    top.append('Streak ', h('b', { text: String(sum.streak) }));
   }
   const b = state.status?.board;
   $('#side-board').textContent = !state.status ? 'Server not answering.' : b.available ? `${b.runs} runs from Matsumi${b.source === 'file' ? ' (file)' : ''}. Read-only.` : 'No Matsumi board found.';
@@ -260,9 +266,9 @@ function render() {
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  const title = r.view === 'draft' ? r.tab.toUpperCase() : VIEWS[r.view].title;
-  $('#crumb').textContent = title;
-  document.title = `${title[0]}${title.slice(1).toLowerCase()} · JS SPEC // GARAGE DRAFT`;
+  const title = r.view === 'draft' ? { predict: 'Prediction', tune: 'Starting tune', run: 'The run' }[r.tab] : VIEWS[r.view].title;
+  document.title = `${title} · JS SPEC // GARAGE DRAFT`;
+  $('#top-credits').hidden = true; // the build screen shows it again
   const root = $('#view');
   Promise.resolve(VIEWS[r.view].render(root, r)).catch((err) => {
     root.replaceChildren(h('div', { class: 'notice bad' }, icon('flag'), h('div', {}, err.message)));
@@ -280,11 +286,11 @@ window.addEventListener('hashchange', () => { render(); $('#view').focus({ preve
 // ---------- stepper ----------
 
 function stepper(current, draftId = null) {
-  const steps = [['deal', 'DEAL'], ['build', 'BUILD'], ['predict', 'PREDICT'], ['tune', 'TUNE'], ['run', 'RUN']];
+  const steps = [['deal', 'Deal'], ['build', 'Build'], ['predict', 'Predict'], ['tune', 'Tune'], ['run', 'Run']];
   const idx = steps.findIndex(([id]) => id === current);
   return h('ol', { class: 'stepper', 'aria-label': 'Draft steps' }, steps.map(([id, label], i) => {
     const cls = `step${i < idx ? ' done' : ''}${i === idx ? ' current' : ''}`;
-    const inner = [h('b', { text: String(i + 1).padStart(2, '0') }), h('span', { text: label })];
+    const inner = [h('span', { text: label })];
     const linkable = draftId && i >= 2 && i !== idx;
     return h('li', {}, linkable
       ? h('button', { type: 'button', class: cls, onclick: () => go(`d/${draftId}/${id}`), 'aria-label': `${label} step` }, inner)
@@ -383,14 +389,14 @@ function modePicker() {
     ['stock', 'From stock', 'S', 'Stock cars from the FH6 list or your own stock specs. Upgrade towards a class cap; the call comes from the PI curve.'],
   ];
   return h('fieldset', { class: 'mode-picker' },
-    h('legend', { text: 'GAME MODE' }),
+    h('legend', { text: 'Game mode' }),
     h('div', { class: 'mode-opts' }, modes.map(([id, title, key, line]) => {
       const input = h('input', { type: 'radio', name: 'game', value: id, 'aria-describedby': `mode-${id}-line` });
       input.checked = state.game === id;
       input.addEventListener('change', () => setGame(id));
       return h('label', { class: `mode-opt ${id}` }, input,
         h('span', { class: 'mode-opt-face' },
-          h('span', { class: 'mode-opt-top' }, h('i', { class: 'radio-dot', 'aria-hidden': 'true' }), h('strong', { text: title }), id === 'respec' ? h('span', { class: 'tag', text: 'DEFAULT' }) : null, h('kbd', { text: key })),
+          h('span', { class: 'mode-opt-top' }, h('i', { class: 'radio-dot', 'aria-hidden': 'true' }), h('strong', { text: title }), id === 'respec' ? h('span', { class: 'tag', text: 'Default' }) : null, h('kbd', { text: key })),
           h('span', { class: 'mode-opt-line', id: `mode-${id}-line`, text: line })));
     })));
 }
@@ -434,13 +440,10 @@ function renderLobby(root) {
   const canDeal = !!st?.board.available && !(stockEmpty && !state.opts.board);
 
   const kids = [
-    h('div', { class: 'page-head' },
-      h('div', {},
-        h('div', { class: 'eyebrow', text: `GARAGE DRAFT / ${state.drafts.length ? `DRAFT #${state.drafts.length + 1}` : 'FIRST DRAFT'}` }),
-        h('h1', {}, respec ? 'Re-spec it. ' : 'Draft it. Build it. ', h('span', { text: 'Beat the prediction.' })),
-        h('p', { text: respec
-          ? 'Every car on your Matsumi board is already a JS Spec build. Take one to a new class: strip it down or push it up, lock in, and the model calls the time from your real run. Then go and set it for real.'
-          : 'A budget, a class cap and a hand of stock cars. Upgrade them towards the cap, lock in, and the model calls your Matsumi Climb time. Then go and set it for real.' }))),
+    h('h1', {}, respec ? 'Re-spec it. ' : 'Draft it. Build it. ', 'Beat the prediction.'),
+    h('p', { text: respec
+      ? 'Take one of your real builds to a new class. Lock it in, get the call, then go and set it for real.'
+      : 'Build a stock car up to a class cap. Lock it in, get the call, then go and set it for real.' }),
   ];
 
   if (!st) kids.push(h('div', { class: 'notice bad' }, icon('flag'), h('div', { text: 'The Garage server isn\'t answering. Is START-GARAGE.bat still open?' })));
@@ -452,7 +455,7 @@ function renderLobby(root) {
   if (stockEmpty) {
     const getBtn = h('button', { type: 'button', class: 'action-btn', onclick: () => importFh6(getBtn) }, icon('upload'), 'Get the FH6 car list');
     kids.push(h('section', { class: 'panel panel-pad stock-empty', 'aria-labelledby': 'stock-empty-title' },
-      h('span', { class: 'panel-kicker', text: 'FROM STOCK NEEDS STOCK SPECS' }),
+      h('span', { class: 'panel-kicker', text: 'From stock needs stock specs' }),
       h('h2', { id: 'stock-empty-title', text: 'No stock cars to deal yet' }),
       h('p', { text: 'Every car on your board is already modified, so its board PI isn\'t its stock PI. From stock needs each car\'s real stock class and PI. Pick a way in:' }),
       h('div', { class: 'result-actions' },
@@ -470,39 +473,40 @@ function renderLobby(root) {
   kids.push(h('div', { class: 'lobby-grid' },
     h('button', { type: 'button', class: 'mode-card daily', onclick: () => startDeal('daily'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('calendar')),
-      h('div', { class: 'mode-kicker' }, icon('calendar'), `DAILY ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
+      h('div', { class: 'mode-kicker' }, icon('calendar'), `Daily ${respec ? 'Re-spec' : 'From stock'}`),
       h('div', { class: 'mode-title', text: prettyDate || 'Today' }),
       h('div', { class: 'mode-sub', text: dailyLine }),
       h('div', { class: 'mode-foot' },
-        dailyGivenUp ? h('span', { class: 'tag', text: 'GIVEN UP · BACK TOMORROW' })
-          : dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `DONE ${formatDelta(dailyDraft.result.deltaMs)}` : 'LOCKED IN · NOT RUN YET' }) : h('span', { class: 'tag hot', text: 'NOT PLAYED' }),
+        dailyGivenUp ? h('span', { class: 'tag', text: 'Given up, back tomorrow' })
+          : dailyDraft ? h('span', { class: 'tag good', text: dailyDraft.result ? `Done ${formatDelta(dailyDraft.result.deltaMs)}` : 'Locked in, not run yet' }) : h('span', { class: 'tag hot', text: 'Not played' }),
         h('kbd', { text: 'D' }),
         h('span', { class: 'mode-go' }, dailyGivenUp ? 'Played' : dailyDraft ? 'View' : 'Deal me in', icon('arrow')))),
     h('button', { type: 'button', class: 'mode-card free', onclick: () => startDeal('free'), disabled: !canDeal },
       h('div', { class: 'mode-art' }, icon('dice')),
-      h('div', { class: 'mode-kicker' }, icon('dice'), `FREE ${respec ? 'RE-SPEC' : 'FROM STOCK'}`),
+      h('div', { class: 'mode-kicker' }, icon('dice'), `Free ${respec ? 'Re-spec' : 'From stock'}`),
       h('div', { class: 'mode-title', text: 'Random deal' }),
       h('div', { class: 'mode-sub', text: respec ? 'A fresh random seed every time. New builds, new targets, as often as you like.' : 'A fresh random seed every time. Filter by car type, country or decade on the deal screen.' }),
       h('div', { class: 'mode-foot' }, h('kbd', { text: 'F' }), h('span', { class: 'mode-go' }, 'Shuffle up', icon('arrow')))),
   ));
 
-  kids.push(h('div', { class: 'stat-strip' },
-    h('div', { class: 'stat' }, h('span', { text: 'DRAFTS' }), h('strong', { text: String(sum.drafts) })),
-    h('div', { class: 'stat' }, h('span', { text: 'BEAT RATE' }), h('strong', { text: beatRate })),
-    h('div', { class: 'stat' }, h('span', { text: 'STREAK' }), h('strong', { class: sum.streak ? 'accent' : '', text: sum.streak ? `🔥 ${sum.streak}` : '0' })),
-    h('div', { class: 'stat' }, h('span', { text: 'BEST BEAT' }), h('strong', { class: sum.bestBeat ? 'accent' : '', text: sum.bestBeat ?? '—' }))));
+  const stats = h('div', { class: 'stat-strip' },
+    h('div', { class: 'stat' }, h('span', { text: 'Drafts' }), h('strong', { text: String(sum.drafts) })),
+    h('div', { class: 'stat' }, h('span', { text: 'Beat rate' }), h('strong', { text: beatRate })),
+    h('div', { class: 'stat' }, h('span', { text: 'Streak' }), h('strong', { class: sum.streak ? 'accent' : '', text: sum.streak ? `🔥 ${sum.streak}` : '0' })),
+    h('div', { class: 'stat' }, h('span', { text: 'Best beat' }), h('strong', { class: sum.bestBeat ? 'accent' : '', text: sum.bestBeat ?? '—' })));
 
+  const below = [];
   if (!state.drafts.length) {
-    kids.push(h('section', { class: 'how-strip', 'aria-label': 'How it plays' }, (respec ? [
-      ['01', 'DEAL', 'Real builds off your board, each with a new class target and a budget.'],
-      ['02', 'RE-SPEC', 'Strip parts to go down, add parts to go up. Land inside the target class.'],
-      ['03', 'PREDICT', 'The call starts from your real time and moves with the PI change.'],
-      ['04', 'RUN IT', 'Set it for real, log the time, beat the call, collect trophies.'],
+    below.push(h('section', { class: 'how-strip', 'aria-label': 'How it plays' }, (respec ? [
+      ['1', 'Deal', 'Real builds off your board, each with a new class target and a budget.'],
+      ['2', 'Re-spec', 'Strip parts to go down, add parts to go up. Land inside the target class.'],
+      ['3', 'Predict', 'The call starts from your real time and moves with the PI change.'],
+      ['4', 'Run it', 'Set it for real, log the time, beat the call, collect trophies.'],
     ] : [
-      ['01', 'DEAL', 'A class cap, a budget and 3-5 stock cars under it.'],
-      ['02', 'BUILD', 'Buy parts. Stay under the cap and the budget. Chase the JS zone.'],
-      ['03', 'PREDICT', 'The model calls your Matsumi time and where it lands on the board.'],
-      ['04', 'RUN IT', 'Set it for real, log the time, beat the call, collect trophies.'],
+      ['1', 'Deal', 'A class cap, a budget and 3-5 stock cars under it.'],
+      ['2', 'Build', 'Buy parts. Stay under the cap and the budget. Chase the JS zone.'],
+      ['3', 'Predict', 'The model calls your Matsumi time and where it lands on the board.'],
+      ['4', 'Run it', 'Set it for real, log the time, beat the call, collect trophies.'],
     ]).map(([n, t, d]) => h('div', { class: 'how' }, h('b', { text: n }), h('strong', { text: t }), h('span', { text: d })))));
   }
 
@@ -511,15 +515,46 @@ function renderLobby(root) {
   }
 
   if (pending.length) {
-    kids.push(h('section', { class: 'panel panel-pad' },
-      h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'WAITING FOR A REAL RUN' }), h('h2', { text: 'Go set these for real' }))),
+    below.push(h('section', { class: 'panel panel-pad' },
+      h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'Waiting for a real run' }), h('h2', { text: 'Go set these for real' }))),
       h('div', { class: 'pending-list' }, pending.map((d) => h('div', { class: 'pending' },
         piChip(draftWithRealPi(d).build),
         h('div', { class: 'grow' }, h('strong', { text: d.car.car }), h('small', { text: `${GAME_LABEL[d.game] ?? 'Classic'} · ${d.mode === 'daily' ? `daily ${d.date}` : 'free draft'} · predicted ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` })),
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => go(`d/${d.id}/tune`) }, icon('wrench'), 'Tune'),
         h('button', { type: 'button', class: 'action-btn', onclick: () => go(`d/${d.id}/run`) }, icon('flag'), 'Log time'))))));
   }
-  root.replaceChildren(...kids);
+  root.replaceChildren(
+    h('div', { class: 'showroom' }, turntable(stats), h('div', { class: 'start' }, kids)),
+    ...(below.length ? [h('div', { class: 'below' }, below)] : []));
+}
+
+/** Your showroom car on its turntable, with the picker and your record under it. */
+function turntable(stats) {
+  const saved = store.get(CAR_KEY);
+  const name = h('h2');
+  const paint = h('p');
+  const car = h('div', { role: 'img' });
+  const show = (c) => {
+    name.textContent = c.name;
+    paint.textContent = c.paint;
+    car.className = `show-car ${c.id}`;
+    car.setAttribute('aria-label', `${c.name} in ${c.paint}, turning on a stand`);
+  };
+  const first = SHOWROOM.find((c) => c.id === saved) ?? SHOWROOM[0];
+  show(first);
+  return h('section', { class: 'stage', 'aria-label': 'Your showroom car' },
+    h('div', { class: 'stage-name' }, name, paint),
+    h('div', { class: 'stand', 'aria-hidden': 'true' }),
+    car,
+    h('fieldset', { class: 'car-picker' },
+      h('legend', { class: 'visually-hidden', text: 'Showroom car' }),
+      SHOWROOM.map((c) => {
+        const input = h('input', { type: 'radio', name: 'showroom', value: c.id });
+        input.checked = c === first;
+        input.addEventListener('change', () => { store.set(CAR_KEY, c.id); show(c); });
+        return h('label', {}, input, h('span', { class: 'pick-face' }, h('i', { class: c.id, 'aria-hidden': 'true' }), h('span', {}, h('b', { text: c.short }), c.paint)));
+      })),
+    stats);
 }
 
 // ---------- the deal ----------
@@ -533,15 +568,15 @@ function respecCardEl(c, i) {
     onclick: () => selectCard(i),
     ondblclick: () => { selectCard(i); draftSelected(); },
   },
-  h('span', { class: 'card-pick', text: 'PICKED' }),
-  h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }), classChip(c.currentClass, c.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' }), classChip(c.target.cls, c.target.pi), h('span', { class: `tag ${down ? 'cool' : 'hot'}`, text: down ? 'STRIP' : 'ADD' })),
+  h('span', { class: 'card-pick', text: 'Picked' }),
+  h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }), classChip(c.currentClass, c.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' }), classChip(c.target.cls, c.target.pi), h('span', { class: `tag ${down ? 'cool' : 'hot'}`, text: down ? 'Strip' : 'Add' })),
   h('div', { class: 'card-name', text: c.car }),
   c.status ? h('div', { class: 'card-status', title: 'Status label from your board', text: `“${c.status}”` }) : null,
   h('div', { class: 'card-layout', text: layoutLine(c) }),
   h('div', { class: 'card-stats' },
-    h('div', {}, h('span', { text: 'REAL' }), h('b', { text: formatTime(c.realMs) })),
-    h('div', {}, h('span', { text: down ? 'STRIP' : 'ADD' }), h('b', { text: `${need}+ PI` })),
-    h('div', {}, h('span', { text: 'BUDGET' }), h('b', { text: num(c.budget) }))),
+    h('div', {}, h('span', { text: 'Real' }), h('b', { text: formatTime(c.realMs) })),
+    h('div', {}, h('span', { text: down ? 'Strip' : 'Add' }), h('b', { text: `${need}+ PI` })),
+    h('div', {}, h('span', { text: 'Budget' }), h('b', { text: num(c.budget) }))),
   h('div', { class: 'card-board' }, dtTag(c), h('span', { text: down ? `Down to ${c.target.label}` : `Up to ${c.target.label}` }), c.runCount > 1 ? h('span', { class: 'muted', text: `· ${c.runCount} runs` }) : null));
 }
 
@@ -549,22 +584,22 @@ function stockCardEl(c, i, d) {
   const pw = c.hp ? Math.round(c.hp / (c.kg / 1000)) : null;
   const over = !c.needsSpecs && c.basePi >= d.cap.pi;
   const facts = [c.type, c.country, c.year].filter(Boolean).join(' · ');
-  const source = c.needsSpecs ? null : h('span', { class: 'tag', title: c.source === 'fh6' ? 'Stock PI from the official FH6 car list' : 'From your stock specs', text: c.source === 'fh6' ? 'FH6 LIST' : 'YOUR SPECS' });
+  const source = c.needsSpecs ? null : h('span', { class: 'tag', title: c.source === 'fh6' ? 'Stock PI from the official FH6 car list' : 'From your stock specs', text: c.source === 'fh6' ? 'FH6 list' : 'Your specs' });
   return h('button', {
     type: 'button', class: `car-card stock${c.needsSpecs ? ' needs' : ''}${over ? ' over' : ''}`, 'aria-pressed': String(state.selected === i), 'data-i': i,
     'aria-label': c.needsSpecs ? `${i + 1}: ${c.car}, stock specs needed` : `${i + 1}: ${c.car}, stock ${c.baseClass} ${c.basePi}, ${c.drivetrain}`,
     onclick: () => selectCard(i),
     ondblclick: () => { selectCard(i); draftSelected(); },
   },
-  h('span', { class: 'card-pick', text: 'PICKED' }),
+  h('span', { class: 'card-pick', text: 'Picked' }),
   h('div', { class: 'card-top' }, h('span', { class: 'card-key', text: String(i + 1) }),
-    c.needsSpecs ? h('span', { class: 'tag bad', text: 'NEEDS STOCK SPECS' }) : classChip(c.baseClass, c.basePi), dtTag(c), source),
+    c.needsSpecs ? h('span', { class: 'tag bad', text: 'Needs stock specs' }) : classChip(c.baseClass, c.basePi), dtTag(c), source),
   h('div', { class: 'card-name', text: c.car }),
   h('div', { class: 'card-layout', text: facts || layoutLine(c) }),
   h('div', { class: 'card-stats' },
-    h('div', {}, h('span', { text: 'POWER' }), h('b', { title: c.powerGiven ? 'From your stock specs' : 'Estimated for its PI', text: c.hp ? `${c.powerGiven ? '' : '~'}${num(c.hp)}` : '?' })),
-    h('div', {}, h('span', { text: 'KG' }), h('b', { title: c.weightGiven ? 'From your stock specs' : 'Estimated', text: c.kg ? `${c.weightGiven ? '' : '~'}${num(c.kg)}` : '?' })),
-    h('div', {}, h('span', { text: 'HP/T' }), h('b', { text: pw ? String(pw) : '?' }))),
+    h('div', {}, h('span', { text: 'Power' }), h('b', { title: c.powerGiven ? 'From your stock specs' : 'Estimated for its PI', text: c.hp ? `${c.powerGiven ? '' : '~'}${num(c.hp)}` : '?' })),
+    h('div', {}, h('span', { text: 'Weight (kg)' }), h('b', { title: c.weightGiven ? 'From your stock specs' : 'Estimated', text: c.kg ? `${c.weightGiven ? '' : '~'}${num(c.kg)}` : '?' })),
+    h('div', {}, h('span', { text: 'Hp per tonne' }), h('b', { text: pw ? String(pw) : '?' }))),
   over ? h('div', { class: 'card-warn', text: `Already ${c.basePi} stock: at or over the cap` }) : null,
   h('div', { class: 'card-board' }, c.board
     ? ['Your board:', h('b', { text: formatTime(c.board.timeMs) }), classChip(c.board.class, c.board.pi), h('span', { class: 'muted', text: '(modified)' })]
@@ -616,16 +651,16 @@ function filtersPanel(d) {
 function dealStripChips(d) {
   if (d.game !== 'respec') {
     return [
-      h('div', { class: 'deal-chip cap' }, h('span', { text: 'PI CAP' }), h('strong', {}, d.cap.label)),
-      h('div', { class: 'deal-chip' }, h('span', { text: 'BUDGET' }), h('strong', {}, num(d.budget), h('em', { text: 'CR' }))),
-      h('div', { class: 'deal-chip' }, h('span', { text: 'HAND' }), h('strong', {}, String(d.hand.length), h('em', { text: 'cars' }))),
+      h('div', { class: 'deal-chip cap' }, h('span', { text: 'PI cap' }), h('strong', {}, d.cap.label)),
+      h('div', { class: 'deal-chip' }, h('span', { text: 'Budget' }), h('strong', {}, num(d.budget), h('em', { text: 'CR' }))),
+      h('div', { class: 'deal-chip' }, h('span', { text: 'Hand' }), h('strong', {}, String(d.hand.length), h('em', { text: 'cars' }))),
     ];
   }
   const sel = d.hand[state.selected];
   return [
-    h('div', { class: 'deal-chip cap' }, h('span', { text: 'THE JOB' }), h('strong', {}, sel ? `${sel.target.dir === 'down' ? '↓' : '↑'} ${sel.target.label}` : h('em', { class: 'pick-first', text: 'pick a build' }))),
-    h('div', { class: 'deal-chip' }, h('span', { text: 'BUDGET' }), h('strong', {}, sel ? num(sel.budget) : '—', h('em', { text: sel ? 'CR' : 'per build' }))),
-    h('div', { class: 'deal-chip' }, h('span', { text: 'HAND' }), h('strong', {}, String(d.hand.length), h('em', { text: 'builds' }))),
+    h('div', { class: 'deal-chip cap' }, h('span', { text: 'The job' }), h('strong', {}, sel ? `${sel.target.dir === 'down' ? '↓' : '↑'} ${sel.target.label}` : h('em', { class: 'pick-first', text: 'pick a build' }))),
+    h('div', { class: 'deal-chip' }, h('span', { text: 'Budget' }), h('strong', {}, sel ? num(sel.budget) : '—', h('em', { text: sel ? 'CR' : 'per build' }))),
+    h('div', { class: 'deal-chip' }, h('span', { text: 'Hand' }), h('strong', {}, String(d.hand.length), h('em', { text: 'builds' }))),
   ];
 }
 
@@ -640,8 +675,8 @@ function renderDeal(root) {
     stepper('deal'),
     h('div', { class: 'page-head' },
       h('div', {},
-        h('div', { class: 'eyebrow', text: `${respec ? 'RE-SPEC' : 'FROM STOCK'} / ${d.mode === 'daily' ? `DAILY ${d.date}` : `FREE / SEED ${d.seed}`}` }),
-        h('h1', {}, 'Pick a ', h('span', { text: respec ? 'build.' : 'car.' })),
+        h('div', { class: 'eyebrow', text: `${respec ? 'Re-spec' : 'From stock'}, ${d.mode === 'daily' ? `daily ${d.date}` : `free, seed ${d.seed}`}` }),
+        h('h1', {}, respec ? 'Pick a build' : 'Pick a car'),
         h('p', { text: respec
           ? 'Real builds off your Matsumi board, as they stand. Each one has a new class target: strip parts to take it down, add parts to push it up. The call starts from your real time.'
           : 'Stock cars that fit under the cap, with room to build. Stock PI comes from the FH6 list or your own stock specs. A drivetrain with ? is a guess: fix it with "Stock specs".' })),
@@ -724,6 +759,16 @@ function draftSelected() {
 // ---------- build ----------
 
 let buildCtx = null;
+let openCat = null; // the part whose choices are showing
+
+function openPart(id) {
+  openCat = id;
+  for (const el of $$('.cat')) {
+    const on = el.dataset.cat === id;
+    el.classList.toggle('open', on);
+    $('.cat-head', el).setAttribute('aria-expanded', String(on));
+  }
+}
 
 function renderBuild(root) {
   const d = state.deal;
@@ -735,15 +780,20 @@ function renderBuild(root) {
 
   const catEls = cats.map((cat) => {
     const fit = respec ? cat.options.find((x) => x.id === car.fitted[cat.id]) : null;
-    return h('fieldset', { class: 'cat' },
-      h('legend', {}, h('b', { text: cat.label }), h('small', { text: fit ? `On the car: ${fit.label}. ${cat.blurb}` : cat.blurb })),
+    const head = h('button', { type: 'button', class: 'cat-head', id: `head-${cat.id}`, 'aria-controls': `opts-${cat.id}` },
+      h('b', { text: cat.label }), h('span', { class: 'cat-pick' }), h('span', { class: 'cat-pips', 'aria-hidden': 'true' }, cat.options.map(() => h('i'))), h('em', { class: 'cat-pi' }));
+    // Opens on focus too, so Tab goes from a part to its choices without an extra key press.
+    head.addEventListener('focus', () => openPart(cat.id));
+    head.addEventListener('click', () => openPart(cat.id));
+    return h('div', { class: 'cat', 'data-cat': cat.id }, head, h('fieldset', { class: 'cat-opts', id: `opts-${cat.id}` },
+      h('legend', {}, h('span', { class: 'visually-hidden', text: `${cat.label}. ` }), fit ? `On the car: ${fit.label}. ${cat.blurb}` : cat.blurb),
       h('div', { class: 'opts' }, cat.options.map((o) => {
         const input = h('input', { type: 'radio', name: `cat-${cat.id}`, value: o.id, 'data-cat': cat.id });
         input.checked = state.choices[cat.id] === o.id;
         input.addEventListener('change', () => choose(cat.id, o.id, input));
         let meta;
         let src = null; // where this option's PI and price come from: verified (real data) or estimated
-        if (fit && o.id === fit.id) meta = h('span', { class: 'opt-meta' }, h('span', { class: 'fitted-tag', text: 'ON THE CAR' }), h('span', { text: 'Free · ±0 PI' }));
+        if (fit && o.id === fit.id) meta = h('span', { class: 'opt-meta' }, h('span', { class: 'fitted-tag', text: 'On the car' }), h('span', { text: 'Free · ±0 PI' }));
         else if (fit) {
           const dpi = o.pi - fit.pi;
           const cost = partCost(fit, o);
@@ -765,24 +815,22 @@ function renderBuild(root) {
             o.swapUnverified ? h('span', { class: 'opt-swap', text: `≈ ${o.swapNote}` }) : null,
             o.note ? h('span', { class: 'opt-note', text: o.note }) : null,
             h('span', { class: 'opt-warn', hidden: true })));
-      })));
+      }))));
   });
 
-  const kicker = respec ? `RE-SPEC · ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE'}` : `FROM STOCK · ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE'}`;
-  const rail = h('aside', { class: 'rail', 'aria-label': 'Build meters' },
-    h('div', { class: 'panel rail-car' },
-      h('span', { class: 'panel-kicker', text: kicker }),
-      h('div', { class: 'rail-name', text: car.car }),
+  const kicker = respec ? `Re-spec, ${d.mode === 'daily' ? `daily ${d.date}` : 'free'}` : `From stock, ${d.mode === 'daily' ? `daily ${d.date}` : 'free'}`;
+  const stage = h('section', { class: 'build-stage', 'aria-label': 'The build' },
+    h('div', { class: 'build-name' },
+      h('p', { class: 'build-kicker', text: kicker }),
+      h('h1', { text: car.car }),
+      h('p', { class: 'job' }, respec
+        ? [t.dir === 'down' ? 'Strip it to ' : 'Push it to ', h('b', { text: `${t.cls}, ${t.min} to ${t.pi} PI` })]
+        : ['Build it up to ', h('b', { text: d.cap.label })]),
       h('div', { class: 'rail-tags' }, respec ? [classChip(car.currentClass, car.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' })] : null, h('span', { id: 'rail-class' }), dtTag(car), h('span', { class: 'tag', id: 'rail-dt' })),
-      respec ? h('div', { class: 'rail-real' }, 'Real time ', h('b', { text: formatTime(car.realMs) }), ` at ${car.currentClass} ${car.currentPi}`, car.status ? h('span', { class: 'muted', text: ` · “${car.status}”` }) : null) : null,
-      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null,
-      h('div', { class: 'rail-data', id: 'rail-data', text: carDataLine(car.car) })),
-    h('div', { class: 'panel meter', id: 'meter-budget' },
-      h('div', { class: 'meter-head' }, h('span', { text: 'BUDGET' }), h('strong', { id: 'budget-text' })),
-      h('div', { class: 'bar', role: 'meter', id: 'budget-bar', 'aria-label': 'Credits spent', 'aria-valuemin': '0', 'aria-valuemax': String(limits.budget) }, h('div', { class: 'bar-fill', id: 'budget-fill' })),
-      h('div', { class: 'meter-foot' }, h('span', { id: 'budget-left' }), h('span', { id: 'budget-pct' }))),
-    h('div', { class: 'panel meter', id: 'meter-pi' },
-      h('div', { class: 'meter-head' }, h('span', { text: respec ? 'PI vs TARGET' : 'PI vs CAP' }), h('strong', { id: 'pi-text' })),
+      respec ? h('div', { class: 'rail-real' }, 'Real time ', h('b', { text: formatTime(car.realMs) }), ` at ${car.currentClass} ${car.currentPi}`, car.status ? h('span', { class: 'muted', text: `, “${car.status}”` }) : null) : null,
+      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null),
+    h('div', { class: 'meter big', id: 'meter-pi' },
+      h('div', { class: 'meter-head' }, h('span', { text: respec ? 'PI against the target' : 'PI against the cap' }), h('strong', { id: 'pi-text' })),
       h('div', { class: `bar${respec ? ' windowed' : ''}`, role: 'meter', id: 'pi-bar', 'aria-label': respec ? `Performance index; target ${t.min} to ${t.pi}` : 'Performance index', 'aria-valuemin': String(respec ? Math.min(t.min, car.currentPi) : car.basePi), 'aria-valuemax': String(respec ? Math.max(t.pi, car.currentPi) : d.cap.pi) },
         respec ? h('div', { class: 'bar-zone', id: 'pi-zone' }) : null,
         h('div', { class: 'bar-fill', id: 'pi-fill' }),
@@ -790,37 +838,40 @@ function renderBuild(root) {
       respec ? h('div', { class: 'bar-legend' }, h('span', {}, h('i', { class: 'zone' }), `${t.label} window ${t.min}–${t.pi}`), h('span', {}, h('i', { class: 'tick' }), `was ${car.currentPi}`)) : null,
       h('div', { class: 'meter-foot' }, h('span', { id: 'pi-left' }), h('span', { id: 'pi-sweet' })),
       h('div', { class: 'pi-source', id: 'pi-source' })),
-    h('div', { class: 'panel meter real-pi', id: 'real-pi' }),
-    h('div', { class: 'panel meter' },
-      h('div', { class: 'meter-head' }, h('span', { text: 'BALANCE' }), h('strong', { id: 'rot-text' })),
-      h('div', { class: 'balance', id: 'balance', role: 'img' }, h('div', { class: 'balance-track' }), h('div', { class: 'balance-zone', id: 'balance-zone' }), h('div', { class: 'balance-mark', id: 'balance-mark' })),
-      h('div', { class: 'balance-ends' }, h('span', { text: '← PUSHES' }), h('span', { text: 'JS ZONE' }), h('span', { text: 'LOOSE →' })),
-      h('div', { class: 'bite-row' }, h('span', {}, 'Front bite ', h('b', { id: 'bite-num' })), h('span', { class: 'pips', id: 'bite-pips' }, [1, 2, 3, 4, 5].map(() => h('i'))))),
-    h('div', { class: 'js-badge', id: 'js-badge' }, h('span', { class: 'js-mark', text: 'JS' }), h('div', {}, h('strong', { id: 'js-title' }), h('span', { id: 'js-text' }))),
-    h('div', { class: 'panel spec-grid', id: 'spec-grid' }),
+    h('div', { class: 'meter big', id: 'meter-budget' },
+      h('div', { class: 'meter-head' }, h('span', { text: 'Spent' }), h('strong', { id: 'budget-text' })),
+      h('div', { class: 'bar', role: 'meter', id: 'budget-bar', 'aria-label': 'Credits spent', 'aria-valuemin': '0', 'aria-valuemax': String(limits.budget) }, h('div', { class: 'bar-fill', id: 'budget-fill' })),
+      h('div', { class: 'meter-foot' }, h('span', { id: 'budget-left' }), h('span', { id: 'budget-pct' }))));
+
+  const parts = h('section', { class: 'parts-menu', 'aria-label': 'Parts' },
+    h('div', { class: 'cats' }, catEls),
     h('div', { class: 'rail-actions' },
-      h('button', { type: 'button', class: 'action-btn big', id: 'lock-in', onclick: lockIn, 'aria-describedby': 'lock-why' }, icon('bolt'), 'Lock in & predict'),
+      h('button', { type: 'button', class: 'lock-btn', id: 'lock-in', onclick: lockIn, 'aria-describedby': 'lock-why' }, 'Lock it in', h('kbd', { text: 'L' })),
       h('div', { class: 'lock-why', id: 'lock-why', role: 'status' }),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.phase = 'deal'; savePlay(); go('play'); } }, icon('back'), 'Back to the deal'),
-        h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.choices = startChoices(car); savePlay(); renderBuild(root); toast(respec ? 'Back to the build as it was.' : 'Back to stock.'); } }, icon('reset'), 'Reset'))));
+        h('button', { type: 'button', class: 'ghost-btn', onclick: () => { state.choices = startChoices(car); savePlay(); renderBuild(root); toast(respec ? 'Back to the build as it was.' : 'Back to stock.'); } }, icon('reset'), 'Start again'))));
 
-  const head = respec
-    ? h('div', {},
-      h('div', { class: 'eyebrow', text: `RE-SPEC / ${car.currentClass} ${car.currentPi} → ${t.label} / ${num(limits.budget)} CR` }),
-      h('h1', {}, t.dir === 'down' ? 'Strip it to ' : 'Push it to ', h('span', { text: `${t.label}.` })),
-      h('p', {}, `Land between ${t.min} and ${t.pi} PI. Every option is priced from what's on the car now: taking PI off costs labour (a quarter of the dearer part, at least 500 CR) and refunds nothing; putting PI on costs the new part's price. `, h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'))
-    : h('div', {},
-      h('div', { class: 'eyebrow', text: `FROM STOCK / ${d.cap.label} CAP / ${num(d.budget)} CR` }),
-      h('h1', {}, 'Spend it ', h('span', { text: 'well.' })),
-      h('p', {}, `Stock ${car.baseClass} ${car.basePi}. Stay inside the budget and the cap. PI under the cap is pace left on the table, but grip beats power on a climb. Hit the JS zone for the driver bonus. `, h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'));
+  const more = h('section', { class: 'build-more', 'aria-label': 'How it will drive' },
+    h('div', { class: 'meter' },
+      h('div', { class: 'meter-head' }, h('span', { text: 'Balance' }), h('strong', { id: 'rot-text' })),
+      h('div', { class: 'balance', id: 'balance', role: 'img' }, h('div', { class: 'balance-track' }), h('div', { class: 'balance-zone', id: 'balance-zone' }), h('div', { class: 'balance-mark', id: 'balance-mark' })),
+      h('div', { class: 'balance-ends' }, h('span', { text: 'Pushes' }), h('span', { text: 'JS zone' }), h('span', { text: 'Loose' })),
+      h('div', { class: 'bite-row' }, h('span', {}, 'Front bite ', h('b', { id: 'bite-num' })), h('span', { class: 'pips', id: 'bite-pips' }, [1, 2, 3, 4, 5].map(() => h('i'))))),
+    h('div', { class: 'spec-grid', id: 'spec-grid' }),
+    h('div', { class: 'js-badge', id: 'js-badge' }, h('span', { class: 'js-mark', text: 'JS' }), h('div', {}, h('strong', { id: 'js-title' }), h('span', { id: 'js-text' }))),
+    h('div', { class: 'meter real-pi', id: 'real-pi' }),
+    h('p', { class: 'build-help' }, respec
+      ? 'Parts are priced from what\'s on the car now. Taking PI off costs labour: a quarter of the dearer part, at least 500 CR, and nothing is refunded. Putting PI on costs the new part\'s price. '
+      : 'Stay inside the budget and the cap. PI under the cap is pace left on the table, but grip beats power on a climb. Hit the JS zone for the driver bonus. ',
+    h('kbd', { text: 'Tab' }), ' between parts, ', h('kbd', { text: '←' }), h('kbd', { text: '→' }), ' to choose, ', h('kbd', { text: 'L' }), ' to lock in.'),
+    h('div', { class: 'rail-data', id: 'rail-data', text: carDataLine(car.car) }));
 
-  root.replaceChildren(
-    stepper('build'),
-    h('div', { class: 'page-head' }, head),
-    h('div', { class: 'build-grid' }, h('div', { class: 'cats' }, catEls), rail));
+  root.replaceChildren(stepper('build'), h('div', { class: 'build-grid' }, stage, parts, more));
 
+  $('#top-credits').hidden = false;
   buildCtx = { car, limits, cats, lastClass: null, respec };
+  openPart(cats.some((c) => c.id === openCat) ? openCat : cats[0].id);
   refreshBuild();
   loadRealPi();
 }
@@ -915,7 +966,7 @@ function drawBenchPanel(pred, st) {
   const mine = st === 'current' || st === 'stale' ? rec : null;
   const offer = state.offer && !(st === 'current' && state.offer.pi === rec.pi) ? state.offer : null;
   fill(el,
-    h('div', { class: 'meter-head' }, h('span', { text: 'REAL PI (FROM THE GAME)' }), st === 'current' ? h('span', { class: 'tag game-pi', text: 'IN USE' }) : null),
+    h('div', { class: 'meter-head' }, h('span', { text: 'Real PI (from the game)' }), st === 'current' ? h('span', { class: 'tag game-pi', text: 'In use' }) : null),
     st === 'current'
       ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `The PI meter, class and cap use the game's number. ${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. Changing any part makes it out of date.` }))
       : st === 'stale'
@@ -955,6 +1006,21 @@ function refreshBuild() {
   const game = b.piSource === 'game';
   const budget = limits.budget;
 
+  // The parts list: what's picked, how far up its range that is, and the PI it moves
+  for (const cat of cats) {
+    const el = $(`.cat[data-cat="${cat.id}"]`);
+    const pick = cat.options.find((o) => o.id === state.choices[cat.id]);
+    if (!el || !pick) continue;
+    const from = respec ? cat.options.find((o) => o.id === car.fitted[cat.id])?.pi ?? 0 : 0;
+    const at = cat.options.indexOf(pick);
+    const level = cat.options.filter((o, i) => o.pi < pick.pi || (o.pi === pick.pi && i <= at)).length;
+    const change = pick.pi - from;
+    $('.cat-pick', el).textContent = pick.label;
+    $('.cat-pi', el).textContent = change ? `${signedPi(change)} PI` : respec && pick.id === car.fitted[cat.id] ? 'As it is' : '0 PI';
+    $$('.cat-pips i', el).forEach((pip, i) => pip.classList.toggle('on', i < level));
+  }
+  $('#top-credits').replaceChildren('Credits left ', h('b', { text: num(b.creditsLeft) }));
+
   // Budget meter
   const spentPct = Math.min(100, (b.credits / budget) * 100);
   $('#budget-text').replaceChildren(num(b.credits), h('em', { text: ` / ${num(budget)}` }));
@@ -982,24 +1048,24 @@ function refreshBuild() {
     const inWindow = !b.overPi && !b.underPi;
     pf.classList.toggle('hot', inWindow);
     pf.classList.toggle('over', !inWindow);
-    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'GAME ' }) : '', String(b.pi), h('em', { text: ` / ${t.min}–${t.pi}` }));
+    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'Game ' }) : '', String(b.pi), h('em', { text: ` / ${t.min}–${t.pi}` }));
     $('#pi-left').replaceChildren(...(b.overPi ? [h('b', { text: String(b.overPi) }), ' PI still to strip']
       : b.underPi ? [h('b', { text: String(b.underPi) }), ' PI still to add']
         : [h('b', { text: String(b.piLeft) }), ` PI of room · ${signedPi(b.piChange)} from the build`]));
     sw.className = inWindow ? 'sweet' : '';
-    sw.textContent = inWindow ? (b.piLeft === 0 ? 'ON TARGET' : 'IN THE WINDOW') : '';
+    sw.textContent = inWindow ? (b.piLeft === 0 ? 'On target' : 'In the window') : '';
   } else {
     // PI meter from stock: scale from just under the stock PI to the cap.
     const lo = car.basePi - 20;
     const piPct = Math.max(0, Math.min(100, ((b.pi - lo) / (limits.capPi - lo)) * 100));
-    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'GAME ' }) : '', String(b.pi), h('em', { text: ` / ${limits.capPi}` }));
+    $('#pi-text').replaceChildren(game ? h('small', { class: 'game-word', text: 'Game ' }) : '', String(b.pi), h('em', { text: ` / ${limits.capPi}` }));
     pf.style.width = `${piPct}%`;
     const sweet = !b.overPi && b.piLeft <= 5;
     pf.classList.toggle('hot', sweet);
     pf.classList.toggle('over', !!b.overPi); // only the game's number can be over: Garage refuses parts that would be
     $('#pi-left').replaceChildren(...(b.overPi ? [h('b', { text: String(b.overPi) }), ' PI over the cap'] : [h('b', { text: String(b.piLeft) }), ' PI left under the cap']));
     sw.className = sweet ? 'sweet' : '';
-    sw.textContent = sweet ? (b.piLeft === 0 ? 'ON THE CAP' : 'SWEET SPOT') : '';
+    sw.textContent = sweet ? (b.piLeft === 0 ? 'On the cap' : 'Sweet spot') : '';
   }
   // Where the PI comes from: the game (with Garage's figure and the gap) or Garage's prediction.
   $('#pi-source').replaceChildren(game
@@ -1031,7 +1097,7 @@ function refreshBuild() {
   badge.classList.toggle('on', b.js);
   if (b.js && !was && buildCtx.seen) toast('JS Spec! Front grip. Rear problems.');
   buildCtx.seen = true;
-  $('#js-title').textContent = b.js ? 'JS SPEC ✓' : 'NOT JS SPEC (YET)';
+  $('#js-title').textContent = b.js ? 'JS Spec ✓' : 'Not JS Spec yet';
   const needs = [];
   if (b.drivetrain === 'FWD') needs.push('rear-drive (no FWD)');
   if (b.bite < JS_SPEC.minBite) needs.push(`front bite ${JS_SPEC.minBite}+ (has ${b.bite})`);
@@ -1041,8 +1107,8 @@ function refreshBuild() {
 
   // Specs
   $('#spec-grid').replaceChildren(
-    ...[['POWER', `${num(b.hp)} hp`], ['WEIGHT', `${num(b.kg)} kg`], ['HP/T', String(b.pw)],
-      ['TYRES', b.compound === 'semi' ? 'Semi' : b.compound[0].toUpperCase() + b.compound.slice(1)], ['AERO', { none: 'None', front: 'Splitter', rear: 'Wing', full: 'Full' }[b.aero]], ['WIDTHS', `${b.widths.front}/${b.widths.rear}`]]
+    ...[['Power', `${num(b.hp)} hp`], ['Weight', `${num(b.kg)} kg`], ['Hp per tonne', String(b.pw)],
+      ['Tyres', b.compound === 'semi' ? 'Semi' : b.compound[0].toUpperCase() + b.compound.slice(1)], ['Aero', { none: 'None', front: 'Splitter', rear: 'Wing', full: 'Full' }[b.aero]], ['Widths', `${b.widths.front}/${b.widths.rear}`]]
       .map(([k, v]) => h('div', {}, h('span', { text: k }), h('b', { text: v, title: v }))));
 
   // Can it be locked in yet?
@@ -1121,8 +1187,8 @@ async function renderDraft(root, r) {
   const game = d.build.piSource === 'game';
   const head = h('div', { class: 'page-head' },
     h('div', {},
-      h('div', { class: 'eyebrow', text: `${d.game === 'respec' ? 'RE-SPEC' : d.game === 'stock' ? 'FROM STOCK' : 'CLASSIC'} / ${d.mode === 'daily' ? `DAILY ${d.date}` : 'FREE DRAFT'} / ${d.game === 'respec' ? `${d.car.currentClass} ${d.car.currentPi} → ${d.cap.label}` : `${d.cap.label} CAP`} / ${num(d.budget)} CR` }),
-      h('h1', {}, d.car.car, ' ', h('span', { text: `${d.build.piClass} ${d.build.pi}` }), game ? h('span', { class: 'tag game-pi', text: 'GAME' }) : null),
+      h('div', { class: 'eyebrow', text: `${d.game === 'respec' ? 'Re-spec' : d.game === 'stock' ? 'From stock' : 'Classic'}, ${d.mode === 'daily' ? `daily ${d.date}` : 'free draft'}, ${d.game === 'respec' ? `${d.car.currentClass} ${d.car.currentPi} → ${d.cap.label}` : `${d.cap.label} cap`}, ${num(d.budget)} CR` }),
+      h('h1', {}, d.car.car, ' ', h('span', { text: `${d.build.piClass} ${d.build.pi}` }), game ? h('span', { class: 'tag game-pi', text: 'Game' }) : null),
       game ? h('p', { class: 'muted', text: `${gapLine(raw.realPi)}${d.build.overPi ? `. By the game's number it's ${d.build.overPi} PI over the ${d.cap.label} ${d.game === 'respec' ? 'target' : 'cap'}` : d.build.underPi ? `. By the game's number it's ${d.build.underPi} PI short of ${d.cap.cls}` : ''}.` }) : null),
     h('div', { class: 'head-actions' }, h('a', { class: 'ghost-btn', href: '#play' }, icon('cards'), 'Garage')));
   const body = h('div');
@@ -1159,7 +1225,7 @@ function draftRealPiPanel(d, raw) {
     ? 'The class, cap check, board slot and Matsumi log use it'
     : `Shown for information: the board slot, trophies and Matsumi log use the PI at lock-in (${lock.source === 'game' ? 'the game\'s' : 'Garage\'s'} ${lock.cls} ${lock.pi})`;
   const draw = (offer) => fill(el,
-    h('span', { class: 'panel-kicker', text: 'REAL PI (FROM THE GAME)' }),
+    h('span', { class: 'panel-kicker', text: 'Real PI (from the game)' }),
     rec ? h('div', { class: 'real-pi-now' }, h('strong', { text: gapLine(rec) }), h('small', { class: 'muted', text: `${rec.source === 'telemetry' ? 'From Data Out' : 'Typed in'}, ${when(rec.at)}. ${uses}; the time was predicted at Garage's ${rec.predictedPi}.` }))
       : h('p', { class: 'muted', text: `Garage predicted ${d.build.piClass} ${d.build.pi} for this build. ${ro ? 'If the game showed something else, set it from the PC.' : 'If the game shows something else, enter it.'}` }),
     offer && !ro && !(rec && rec.pi === offer.pi) ? offerLine(offer, () => save(offer.pi, 'telemetry')) : null,
@@ -1193,9 +1259,9 @@ function renderPredict(root, d, raw = d) {
   l2.style.left = at(p.hiMs);
 
   const chips = [
-    ['OVERALL', `#${pl.overall}`, ` of ${pl.overallOf}`],
-    [`IN ${pl.cls}`, `#${pl.classPos}`, ` of ${pl.classOf}`],
-    [pl.classPos === 1 ? 'CLASS LEAD BY' : 'TO CLASS BEST', pl.gapToClassMs === null ? '—' : `${pl.gapToClassMs < 0 ? '−' : '+'}${(Math.abs(pl.gapToClassMs) / 1000).toFixed(2)}`, 's'],
+    ['Overall', `#${pl.overall}`, ` of ${pl.overallOf}`],
+    [`In ${pl.cls}`, `#${pl.classPos}`, ` of ${pl.classOf}`],
+    [pl.classPos === 1 ? 'Class lead by' : 'To class best', pl.gapToClassMs === null ? '—' : `${pl.gapToClassMs < 0 ? '−' : '+'}${(Math.abs(pl.gapToClassMs) / 1000).toFixed(2)}`, 's'],
   ].map(([k, v, small], i) => {
     const c = h('div', { class: 'place-chip' }, h('span', { text: k }), h('strong', {}, v, h('small', { text: small })));
     c.style.setProperty('--i', i);
@@ -1211,7 +1277,7 @@ function renderPredict(root, d, raw = d) {
         : 'No Matsumi time for this car yet: this is the PI curve\'s call.')
       : null;
   const hero = h('section', { class: `reveal-hero${animate ? '' : ' instant'}` },
-    h('div', { class: 'reveal-kicker', text: rs ? 'PREDICTED MATSUMI CLIMB · RE-SPEC' : 'PREDICTED MATSUMI CLIMB' }),
+    h('div', { class: 'reveal-kicker', text: rs ? 'Predicted Matsumi Climb' : 'Predicted Matsumi Climb' }),
     h('div', { class: 'reveal-car', text: rs ? `${d.car.car} · ${d.car.currentClass} ${d.car.currentPi} → ${b.piClass} ${b.pi} · ${b.drivetrain}${b.js ? ' · JS Spec' : ''}` : `${d.car.car} · ${b.piClass} ${b.pi} · ${b.drivetrain}${b.js ? ' · JS Spec' : ''}` }),
     timeEl,
     anchorLine,
@@ -1226,7 +1292,7 @@ function renderPredict(root, d, raw = d) {
   // Board slice
   const slice = h('table', { class: 'board-slice' }, h('tbody', {}, pl.neighbours.map((n) => h('tr', { class: n.you ? 'you' : '' },
     h('td', { text: `#${n.rank}` }),
-    h('td', {}, n.you ? `YOU · ${d.car.car}` : n.car),
+    h('td', {}, n.you ? `You: ${d.car.car}` : n.car),
     h('td', {}, classChip(n.class, n.you ? b.pi : n.pi)),
     h('td', { class: 't', text: formatTime(n.ms) })))));
 
@@ -1254,17 +1320,17 @@ function renderPredict(root, d, raw = d) {
   items.push(h('li', { class: 'total' }, h('span', { text: 'Predicted' }), h('span', { class: 'pct', text: `${p.adjPct > 0 ? '+' : p.adjPct < 0 ? '−' : ''}${Math.abs(p.adjPct).toFixed(2)}%` }), h('span', { class: 'sec', text: formatTime(p.ms) })));
 
   const buildPanel = h('section', { class: 'panel panel-pad' },
-    h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'THE BUILD' }), h('h2', { text: `${num(b.credits)} of ${num(d.budget)} CR` }))),
+    h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'The build' }), h('h2', { text: `${num(b.credits)} of ${num(d.budget)} CR` }))),
     h('ul', { class: 'parts' }, b.parts.length ? b.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI · ${x.action === 'strip' ? 'labour ' : ''}${cr(x.credits)}` }))) : h('li', {}, h('span', { text: rs ? 'No changes.' : 'Bone stock. Brave.' }), h('span'))),
     h('p', { class: 'build-line', text: `${num(b.hp)} hp · ${num(b.kg)} kg · ${b.pw} hp/t · rotation ${b.rotation > 0 ? '+' : ''}${b.rotation} · bite ${b.bite}${b.js ? ' · JS Spec' : ''}` }));
   root.replaceChildren(h('div', { class: 'reveal-grid' },
     h('div', { class: 'stack' }, hero, buildPanel, draftRealPiPanel(d, raw)),
     h('div', { class: `stack${animate ? ' reveal-late' : ''}` },
       h('section', { class: 'panel panel-pad' },
-        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'ON YOUR REAL BOARD' }), h('h2', { text: `Would slot in at #${pl.overall}` }))),
+        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'On your real board' }), h('h2', { text: `Would slot in at #${pl.overall}` }))),
         slice),
       h('section', { class: 'panel panel-pad' },
-        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'HOW THE MODEL GOT THERE' }), h('h2', { text: 'Breakdown' })), h('a', { class: 'link-btn', href: '#model', text: 'About the model' })),
+        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'How the model got there' }), h('h2', { text: 'Breakdown' })), h('a', { class: 'link-btn', href: '#model', text: 'About the model' })),
         h('ul', { class: 'breakdown' }, items)))));
 
   if (animate) rollTime(timeEl, p.ms);
@@ -1321,7 +1387,7 @@ async function renderTune(root, d) {
   const kids = [
     h('div', { class: 'page-head' },
       h('div', {},
-        h('div', { class: 'eyebrow', text: 'STARTING TUNE / FROM JS SPEC // TUNE' }),
+        h('div', { class: 'eyebrow', text: 'Starting tune, from JS SPEC // TUNE' }),
         h('h2', { text: 'Starting setup, JS Spec style' }),
         h('p', { text: 'Worked out by Tune\'s own maths for this exact build. "Open in Tune" opens Tune with this car already filled in, ready to save or tweak. If your copy of Tune is older and opens empty, type in the car numbers below.' })),
       h('div', { class: 'head-actions' }, openTune,
@@ -1360,18 +1426,18 @@ function renderRun(root, d, raw = d) {
   state.justResult = null;
   const fresh = new Set(animate ? r.fresh ?? [] : []);
   const hero = h('section', { class: `result-hero ${r.beat ? 'win' : 'lose'}` },
-    h('div', { class: 'stamp', text: r.beat ? 'BEAT IT' : r.grade === 'BULLSEYE' ? 'CALLED IT' : 'MISSED IT' }),
+    h('div', { class: 'stamp', text: r.beat ? 'Beat it' : r.grade === 'BULLSEYE' ? 'Called it' : 'Missed it' }),
     h('div', { class: 'delta', text: formatDelta(r.deltaMs) }),
     h('div', { class: 'result-sub' }, 'Real ', h('b', { text: formatTime(r.realMs) }), ' vs predicted ', h('b', { text: formatTime(d.prediction.ms) }), ` ±${secs(d.prediction.bandMs)}`),
     h('div', { class: 'score-row' },
-      h('div', {}, h('span', { text: 'GRADE' }), h('strong', { class: r.grade.length > 8 ? 'small' : '', text: r.grade })),
-      h('div', {}, h('span', { text: 'ACCURACY' }), h('strong', { text: `${r.accuracy}%` })),
-      h('div', {}, h('span', { text: 'POINTS' }), h('strong', { text: num(r.points) })),
-      h('div', {}, h('span', { text: 'STREAK' }), h('strong', { text: r.streak ? `🔥 ${r.streak}` : '0' }))));
+      h('div', {}, h('span', { text: 'Grade' }), h('strong', { class: r.grade.length > 8 ? 'small' : '', text: r.grade })),
+      h('div', {}, h('span', { text: 'Accuracy' }), h('strong', { text: `${r.accuracy}%` })),
+      h('div', {}, h('span', { text: 'Points' }), h('strong', { text: num(r.points) })),
+      h('div', {}, h('span', { text: 'Streak' }), h('strong', { text: r.streak ? `🔥 ${r.streak}` : '0' }))));
 
   const achs = (r.achievements ?? []).map((id) => ACHIEVEMENTS.find((a) => a.id === id)).filter(Boolean);
   const achEls = achs.map((a, i) => {
-    const el = h('div', { class: 'ach' }, fresh.has(a.id) ? h('span', { class: 'ach-new', text: 'NEW' }) : null, h('span', { class: 'ach-icon', text: a.icon }), h('div', {}, h('strong', { text: a.title }), h('small', { text: a.how })));
+    const el = h('div', { class: 'ach' }, fresh.has(a.id) ? h('span', { class: 'ach-new', text: 'New' }) : null, h('span', { class: 'ach-icon', text: a.icon }), h('div', {}, h('strong', { text: a.title }), h('small', { text: a.how })));
     el.style.setProperty('--i', i);
     if (!animate) el.style.animation = 'none';
     return el;
@@ -1398,10 +1464,10 @@ function renderRun(root, d, raw = d) {
       h('pre', { class: 'share-pre', 'aria-label': 'Share card preview', text: shareCard(d, { streak: r.streak }) })),
     h('div', { class: 'stack' },
       h('section', { class: 'panel panel-pad' },
-        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'TROPHIES THIS RUN' }), h('h2', { text: achs.length ? `${achs.length} earned` : 'None this time' })), h('a', { class: 'link-btn', href: '#trophies', text: 'All trophies' })),
+        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'Trophies this run' }), h('h2', { text: achs.length ? `${achs.length} earned` : 'None this time' })), h('a', { class: 'link-btn', href: '#trophies', text: 'All trophies' })),
         achs.length ? h('div', { class: 'ach-grid' }, achEls) : h('p', { text: 'Beat the prediction, land within 0.25 s of it, or build JS Spec to start collecting.' })),
       h('section', { class: 'panel panel-pad' },
-        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'ON YOUR REAL BOARD' }), h('h2', { text: `#${r.placement.overall} overall · #${r.placement.classPos} in ${r.placement.cls}` }))),
+        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'On your real board' }), h('h2', { text: `#${r.placement.overall} overall · #${r.placement.classPos} in ${r.placement.cls}` }))),
         matsumi))));
 
   if (animate && r.beat) confetti();
@@ -1449,7 +1515,7 @@ function renderRunForm(root, d) {
   };
   root.replaceChildren(h('div', { class: 'run-grid' },
     h('section', { class: 'panel panel-pad' },
-      h('span', { class: 'panel-kicker', text: 'GO SET IT FOR REAL' }),
+      h('span', { class: 'panel-kicker', text: 'Go set it for real' }),
       h('h2', { text: 'What did you run?' }),
       h('p', { text: `${d.game === 'respec' ? 'Make those changes to your build in the game' : 'Build it in the game'}, run Matsumi Climb, and type your time. The prediction is ${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}.` }),
       h('form', { class: 'time-form', onsubmit: submit },
@@ -1457,7 +1523,7 @@ function renderRunForm(root, d) {
         logBtn),
       preview),
     h('section', { class: 'panel panel-pad' },
-      h('span', { class: 'panel-kicker', text: 'THE TARGET' }),
+      h('span', { class: 'panel-kicker', text: 'The target' }),
       h('h2', { text: formatTime(d.prediction.ms) }),
       h('p', { text: `Beat it and the streak goes on. Inside ±${secs(d.prediction.bandMs)} counts as "in the band". Within 0.25 s and the model takes a bow.` }),
       h('ul', { class: 'parts' }, d.build.parts.map((x) => h('li', {}, h('span', { text: partLine(x) }), h('span', { text: `${signedPi(x.pi)} PI` })))),
@@ -1514,8 +1580,8 @@ const achievementNames = (ids = []) => ids.map((id) => ACHIEVEMENTS.find((a) => 
 async function renderHistory(root) {
   await refreshDrafts();
   const head = h('div', { class: 'page-head' }, h('div', {},
-    h('div', { class: 'eyebrow', text: 'RECORDS / EVERY DRAFT' }),
-    h('h1', {}, 'The ', h('span', { text: 'logbook.' })),
+    h('div', { class: 'eyebrow', text: 'Every draft' }),
+    h('h1', {}, 'The logbook'),
     h('p', { text: 'Every draft you locked in, newest first, and how the model\'s calls have held up against your real runs. Pick a car to see its prediction, tune and result.' })));
   if (!state.drafts.length) {
     root.replaceChildren(head, h('div', { class: 'panel empty' }, h('strong', { text: 'No drafts yet.' }), 'Deal yourself in from the ', h('a', { class: 'link-btn', href: '#play', text: 'garage' }), '. Lock in a build, run it, and your calling record starts here.'));
@@ -1542,8 +1608,8 @@ async function renderHistory(root) {
 
 /** "How good are the calls?": the band against its 8-in-10 aim, the typical miss, the lean and recent form. */
 function recordPanel(rec, filter) {
-  const scope = filter === 'respec' ? 'RE-SPEC' : filter === 'stock' ? 'FROM STOCK' : 'EVERY GAME';
-  const kicker = h('span', { class: 'panel-kicker', text: `THE CALLING RECORD / ${scope}` });
+  const scope = filter === 'respec' ? 'Re-spec' : filter === 'stock' ? 'From stock' : 'every game';
+  const kicker = h('span', { class: 'panel-kicker', text: `The calling record, ${scope.toLowerCase()}` });
   if (!rec.runs) {
     return h('section', { class: 'panel panel-pad record', 'aria-labelledby': 'record-title' },
       kicker, h('h2', { id: 'record-title', text: 'No real runs yet' }), h('p', { class: 'record-verdict', text: rec.verdict }));
@@ -1568,17 +1634,17 @@ function recordPanel(rec, filter) {
     h('h2', { id: 'record-title', text: `${rec.inBand} of ${rec.runs} run${rec.runs === 1 ? '' : 's'} inside the band` }),
     h('p', { class: 'record-verdict', text: [rec.verdict, rec.lean].filter(Boolean).join(' ') }),
     h('div', { class: 'metric-grid record-grid' },
-      metric('IN THE BAND', pct(rec.inBandRate), 'The band aims for 80%'),
-      metric('TYPICAL MISS', secs(rec.typicalMissMs), 'Median gap, real to predicted'),
-      metric('BEAT IT', `${rec.beat} of ${rec.runs}`, `${pct(rec.beatRate)} of your runs`),
-      metric('ACCURACY', rec.avgAccuracy === null ? '—' : String(rec.avgAccuracy), 'Average, out of 100')),
+      metric('In the band', pct(rec.inBandRate), 'The band aims for 80%'),
+      metric('Typical miss', secs(rec.typicalMissMs), 'Median gap, real to predicted'),
+      metric('Beat it', `${rec.beat} of ${rec.runs}`, `${pct(rec.beatRate)} of your runs`),
+      metric('Accuracy', rec.avgAccuracy === null ? '—' : String(rec.avgAccuracy), 'Average, out of 100')),
     h('div', { class: 'record-row' },
       h('div', {},
-        h('span', { class: 'panel-kicker', text: 'RECENT FORM' }),
+        h('span', { class: 'panel-kicker', text: 'Recent form' }),
         form,
         h('small', { class: 'form-legend' }, h('span', { class: 'key beat' }), 'beat it ', h('span', { class: 'key missed' }), 'slower · taller is further off · solid is inside the band')),
       h('div', {},
-        h('span', { class: 'panel-kicker', text: 'GRADES' }),
+        h('span', { class: 'panel-kicker', text: 'Grades' }),
         h('ul', { class: 'grade-list' }, Object.entries(rec.grades).map(([g, n]) => h('li', {}, h('span', { text: g }), h('b', { text: String(n) })))))),
     best ? h('p', { class: 'record-best' }, 'Best call: ', h('a', { class: 'link-btn', href: `#d/${best.id}/run`, text: best.car }), `, ${formatDelta(best.deltaMs)} (${best.grade.toLowerCase()}).`) : null,
     split);
@@ -1592,20 +1658,20 @@ function historyTable(drafts) {
     // The car's name is the link (keyboard, screen readers); a click anywhere else on the row works too.
     return h('tr', { class: 'row', onclick: (e) => { if (!e.target.closest('a')) location.hash = href.slice(1); } },
       h('td', { class: 't h-when', text: d.date }),
-      h('td', { class: 'h-mode' }, h('span', { class: d.mode === 'daily' ? 'tag hot' : 'tag', text: d.mode === 'daily' ? 'DAILY' : 'FREE' })),
+      h('td', { class: 'h-mode' }, h('span', { class: d.mode === 'daily' ? 'tag hot' : 'tag', text: d.mode === 'daily' ? 'Daily' : 'Free' })),
       h('td', { class: 'h-game' }, gameTag(d.game)),
       h('td', { class: 'car' }, h('a', { class: 'row-link', href, text: d.car.car })),
       h('td', { class: 'h-target' }, classChip(d.cap.cls, d.cap.pi)),
       h('td', { class: 'h-build' }, piChip(draftWithRealPi(d).build)),
       h('td', { class: 't h-predicted', 'data-label': 'Predicted', text: `${formatTime(d.prediction.ms)} ±${secs(d.prediction.bandMs)}` }),
       h('td', { class: 't h-real', 'data-label': 'Real', text: r ? formatTime(r.realMs) : '—' }),
-      h('td', { class: 'h-delta', 'data-label': 'Δ' }, r ? h('span', { class: r.beat ? 'd-good' : 'd-bad', text: formatDelta(r.deltaMs) }) : h('span', { class: 'tag', text: 'NOT RUN' })),
+      h('td', { class: 'h-delta', 'data-label': 'Δ' }, r ? h('span', { class: r.beat ? 'd-good' : 'd-bad', text: formatDelta(r.deltaMs) }) : h('span', { class: 'tag', text: 'Not run' })),
       h('td', { class: 'icons', title: trophies.map((a) => a.title).join(', ') || null },
         trophies.length ? [h('span', { 'aria-hidden': 'true', text: trophies.map((a) => a.icon).join('') }), h('span', { class: 'visually-hidden', text: trophies.map((a) => a.title).join(', ') })] : null));
   });
   return h('section', { class: 'panel panel-pad' }, h('div', { class: 'table-wrap' }, h('table', { class: 'history drafts-table' },
     h('caption', { class: 'visually-hidden', text: 'Your drafts, newest first' }),
-    h('thead', {}, h('tr', {}, ['DATE', 'MODE', 'GAME', 'CAR', 'TARGET', 'BUILD', 'PREDICTED', 'REAL', 'Δ', 'TROPHIES'].map((t) => h('th', { scope: 'col', text: t })))),
+    h('thead', {}, h('tr', {}, ['Date', 'Mode', 'Game', 'Car', 'Target', 'Build', 'Predicted', 'Real', 'Δ', 'Trophies'].map((t) => h('th', { scope: 'col', text: t })))),
     h('tbody', {}, rows))));
 }
 
@@ -1617,8 +1683,8 @@ async function renderTrophies(root) {
   const got = ACHIEVEMENTS.filter((a) => un[a.id]).length;
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow', text: `RECORDS / ${got} OF ${ACHIEVEMENTS.length}` }),
-      h('h1', {}, 'Trophy ', h('span', { text: 'cabinet.' })),
+      h('div', { class: 'eyebrow', text: `${got} of ${ACHIEVEMENTS.length}` }),
+      h('h1', {}, 'Trophy cabinet'),
       h('p', { text: 'Earned when you log a real run. Some reward beating the model, some reward being honest about it.' }))),
     h('div', { class: 'ach-grid' }, ACHIEVEMENTS.map((a) => {
       const u = un[a.id];
@@ -1646,21 +1712,21 @@ async function renderModel(root) {
   const m = model.metrics;
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow', text: `REFERENCE / ${model.n} REAL RUNS` }),
-      h('h1', {}, 'About the ', h('span', { text: 'model.' })),
+      h('div', { class: 'eyebrow', text: `Fitted on ${model.n} real runs` }),
+      h('h1', {}, 'About the model'),
       h('p', { text: 'How a build becomes a Matsumi time, and how wrong it is on your real runs. No black boxes: everything here is in lib/model.mjs.' }))),
     h('div', { class: 'model-grid' },
       h('div', { class: 'stack' }, h('section', { class: 'panel panel-pad' },
-        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'TIME vs PI' }), h('h2', { text: 'Your board and the fitted curve' }))),
+        h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'Time against PI' }), h('h2', { text: 'Your board and the fitted curve' }))),
         h('div', { class: 'legend' }, h('span', {}, h('i'), 'Real runs'), h('span', {}, h('i', { class: 'line' }), 'Fitted curve (median isotonic)'), h('span', {}, h('i', { class: 'area' }), '±80% band')),
         modelChart(model, curve),
         h('details', { class: 'table-view' }, h('summary', { text: 'Show the runs as a table' }),
           h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table' },
-            h('thead', {}, h('tr', {}, ['CAR', 'PI', 'TIME', 'OFF BY (LOO)'].map((t) => h('th', { text: t })))),
+            h('thead', {}, h('tr', {}, ['Car', 'PI', 'Time', 'Off by'].map((t) => h('th', { text: t })))),
             h('tbody', {}, model.points.slice().sort((a, b) => a.t - b.t).map((p) => h('tr', {},
               h('td', { text: p.car }), h('td', { class: 'mono', text: String(p.pi) }), h('td', { class: 'mono', text: formatTime(p.t * 1000) }), h('td', { class: 'mono', text: `${p.res > 0 ? '+' : '−'}${Math.abs(p.res).toFixed(2)}s` })))))))),
       h('section', { class: 'panel panel-pad prose' },
-        h('span', { class: 'panel-kicker', text: 'HOW IT WORKS' }),
+        h('span', { class: 'panel-kicker', text: 'How it works' }),
         h('p', {}, h('strong', { text: '1. The curve. ' }), 'Time against PI on every run on your board, fitted with median isotonic regression: pool-adjacent-violators, pooling by median. It can only go down as PI goes up, and one slow sleeper build can\'t drag it around. Straight lines join the fitted blocks.'),
         h('p', {}, h('strong', { text: '2. The adjustments. ' }), 'Percentage nudges for drivetrain, power-to-weight balance, tyres, aero and handling balance, listed below. Your board has no drivetrain or power data, so these are documented priors, not fitted.'),
         h('p', {}, h('strong', { text: '3. The band. ' }), 'The 80th percentile of how far off the curve was on the 20 runs nearest in PI (leave-one-out), never under 0.75 s, plus half of whatever the adjustments moved the time. Sparse classes get wider bands.'),
@@ -1669,22 +1735,22 @@ async function renderModel(root) {
         h('p', {}, 'Honest note: a straight line has a similar mean miss (it wins on a couple of big outliers), but the isotonic curve has the smaller typical miss and follows the board where it bends, like the jump from R to X.'))),
       h('div', { class: 'stack' },
         h('section', { class: 'panel panel-pad' },
-          h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'ERROR ON YOUR REAL RUNS' }), h('h2', { text: 'How wrong is it?' }))),
+          h('div', { class: 'panel-title-row' }, h('div', {}, h('span', { class: 'panel-kicker', text: 'Error on your real runs' }), h('h2', { text: 'How wrong is it?' }))),
           h('div', { class: 'metric-grid' },
-            metric('TYPICAL MISS', `±${m.looMedianAe.toFixed(2)}s`, 'Median, leave-one-out: each run predicted without itself'),
-            metric('MEAN MISS', `±${m.looMae.toFixed(2)}s`, `${m.looMaePct.toFixed(1)}% of the run time, leave-one-out`),
-            metric('80% OF RUNS', `≤ ${m.looP80.toFixed(2)}s`, 'Leave-one-out'),
-            metric('BAND COVERAGE', `${Math.round(m.bandCoverage * 100)}%`, 'Runs inside their own ± band (target 80%)'),
-            metric('IN-SAMPLE', `±${m.inSampleMae.toFixed(2)}s`, 'Mean miss on the data it was fitted on (flatters it)'),
-            metric('STRAIGHT LINE', `±${m.linearLooMae.toFixed(2)}s`, 'A least-squares line, leave-one-out, for comparison'),
-            metric('IGNORING PI', `±${m.flatLooMae.toFixed(2)}s`, 'Just guessing the median time'),
-            metric('BIAS', `${m.looBias > 0 ? '+' : ''}${m.looBias.toFixed(2)}s`, 'Median signed miss: + means runs were slower than called'),
-            m.anchorPairs ? metric('ANCHORED ON REPEATS', `±${m.anchorMae.toFixed(2)}s`, `${m.anchorPairs} pairs of runs of the same car (plain curve: ±${m.anchorCurveMae.toFixed(2)}s). They're different builds of the car, so this is a tough test of anchoring, not the re-spec band.`) : null)))),
+            metric('Typical miss', `±${m.looMedianAe.toFixed(2)}s`, 'Median, leave-one-out: each run predicted without itself'),
+            metric('Mean miss', `±${m.looMae.toFixed(2)}s`, `${m.looMaePct.toFixed(1)}% of the run time, leave-one-out`),
+            metric('80% of runs', `≤ ${m.looP80.toFixed(2)}s`, 'Leave-one-out'),
+            metric('Band coverage', `${Math.round(m.bandCoverage * 100)}%`, 'Runs inside their own ± band (target 80%)'),
+            metric('In-sample', `±${m.inSampleMae.toFixed(2)}s`, 'Mean miss on the data it was fitted on (flatters it)'),
+            metric('Straight line', `±${m.linearLooMae.toFixed(2)}s`, 'A least-squares line, leave-one-out, for comparison'),
+            metric('Ignoring PI', `±${m.flatLooMae.toFixed(2)}s`, 'Just guessing the median time'),
+            metric('Bias', `${m.looBias > 0 ? '+' : ''}${m.looBias.toFixed(2)}s`, 'Median signed miss: + means runs were slower than called'),
+            m.anchorPairs ? metric('Anchored on repeats', `±${m.anchorMae.toFixed(2)}s`, `${m.anchorPairs} pairs of runs of the same car (plain curve: ±${m.anchorCurveMae.toFixed(2)}s). They're different builds of the car, so this is a tough test of anchoring, not the re-spec band.`) : null)))),
     h('section', { class: 'panel panel-pad' },
-      h('span', { class: 'panel-kicker', text: 'THE ADJUSTMENTS' }),
+      h('span', { class: 'panel-kicker', text: 'The adjustments' }),
       // On a phone each row stacks, with the column name above each cell (data-label, see app.css).
       h('div', { class: 'table-wrap' }, h('table', { class: 'adj-table adj-stack' },
-        h('thead', {}, h('tr', {}, ['WHAT', 'EFFECT ON TIME', 'WHY'].map((t) => h('th', { text: t })))),
+        h('thead', {}, h('tr', {}, ['What', 'Effect on time', 'Why'].map((t) => h('th', { text: t })))),
         h('tbody', {}, [
           ['AWD', '−0.8% (A and below) · −0.6% S1 · −0.3% S2 · 0 R/X', 'Traction out of hairpins on a climb'],
           ['FWD', '+0.6% to +1.8% with power', 'The fronts steer and drive'],
@@ -1807,7 +1873,7 @@ function openSpecDialog({ car = '', stockPi = '', drivetrain = 'RWD', drivetrain
   const guess = drivetrainSource === 'guess';
   dlg.append(h('form', { class: 'spec-form', onsubmit: submit, novalidate: true },
     h('div', { class: 'spec-head' },
-      h('span', { class: 'panel-kicker', text: 'STOCK SPECS' }),
+      h('span', { class: 'panel-kicker', text: 'Stock specs' }),
       h('h2', { id: 'spec-title', text: editableName ? 'Add a car\'s stock specs' : `What's the stock class and PI of the ${car}?` }),
       h('p', { text: fromList ? 'Pre-filled from the FH6 list. Fix anything that\'s wrong, especially a drivetrain marked with a ?.' : '(from the game\'s car menu, before any upgrades)' })),
     editableName ? field('spec-car', 'Car', nameIn) : null,
@@ -1855,7 +1921,7 @@ async function renderStock(root) {
   });
 
   const listPanel = h('section', { class: 'panel panel-pad' },
-    h('span', { class: 'panel-kicker', text: 'THE FH6 CAR LIST' }),
+    h('span', { class: 'panel-kicker', text: 'The FH6 car list' }),
     h('h2', { text: fh6.available ? `${num(fh6.count)} cars on this PC` : 'Not downloaded yet' }),
     h('p', { text: fh6.available
       ? `Fetched ${when(fh6.fetchedAt)} from ${fh6.source}${fh6.sourceUpdated ? ` (the list says "Updated ${fh6.sourceUpdated}")` : ''}. From stock deals any of these with no typing: stock class and PI come from the list, the drivetrain is guessed from the name.`
@@ -1865,7 +1931,7 @@ async function renderStock(root) {
     h('div', { class: 'fh6-search' }, search, results));
 
   const specRows = data.specs.map((sp) => h('tr', {},
-    h('td', { class: 'car' }, sp.car, sp.onBoard ? h('span', { class: 'tag', title: 'This car is on your Matsumi board', text: 'BOARD' }) : null),
+    h('td', { class: 'car' }, sp.car, sp.onBoard ? h('span', { class: 'tag', title: 'This car is on your Matsumi board', text: 'Board' }) : null),
     h('td', {}, classChip(sp.stockClass, sp.stockPi)),
     h('td', { text: sp.drivetrain }),
     h('td', { class: 'mono', text: sp.hp ? `${num(sp.hp)} hp` : '—' }),
@@ -1879,16 +1945,16 @@ async function renderStock(root) {
 
   const mine = h('section', { class: 'panel panel-pad' },
     h('div', { class: 'panel-title-row' },
-      h('div', {}, h('span', { class: 'panel-kicker', text: 'YOUR STOCK SPECS' }), h('h2', { text: data.specs.length ? `${data.specs.length} car${data.specs.length === 1 ? '' : 's'}` : 'None yet' })),
+      h('div', {}, h('span', { class: 'panel-kicker', text: 'Your stock specs' }), h('h2', { text: data.specs.length ? `${data.specs.length} car${data.specs.length === 1 ? '' : 's'}` : 'None yet' })),
       h('button', { type: 'button', class: 'ghost-btn', onclick: () => openSpecDialog({ editableName: true, onSaved: reload }) }, icon('wrench'), 'Add a car')),
     data.specs.length
       ? h('div', { class: 'table-wrap' }, h('table', { class: 'history specs' },
-        h('thead', {}, h('tr', {}, ['CAR', 'STOCK', 'DRIVE', 'POWER', 'WEIGHT', ''].map((t) => h('th', { scope: 'col', text: t })))),
+        h('thead', {}, h('tr', {}, ['Car', 'Stock', 'Drive', 'Power', 'Weight', ''].map((t) => h('th', { scope: 'col', text: t })))),
         h('tbody', {}, specRows)))
       : h('p', { text: 'Your own entries win over the FH6 list, so this is also where a corrected drivetrain lives.' }));
 
   const missing = h('section', { class: 'panel panel-pad' },
-    h('span', { class: 'panel-kicker', text: 'YOUR BOARD CARS WITHOUT STOCK SPECS' }),
+    h('span', { class: 'panel-kicker', text: 'Your board cars without stock specs' }),
     h('h2', { text: data.missing.length ? `${data.missing.length} to go` : 'All done' }),
     h('p', { text: 'Their board PI is a modified build, not stock. Add specs here, or let From stock ask you when one is dealt.' }),
     h('div', { class: 'spec-list' }, data.missing.map((c) => h('div', { class: 'spec-item' },
@@ -1897,8 +1963,8 @@ async function renderStock(root) {
 
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow', text: 'REFERENCE / STOCK SPECS' }),
-      h('h1', {}, 'Stock ', h('span', { text: 'specs.' })),
+      h('div', { class: 'eyebrow', text: 'Real stock numbers' }),
+      h('h1', {}, 'Stock specs'),
       h('p', { text: 'What each car is like before any upgrades: stock class, PI and drivetrain, plus power and weight if you know them. From stock deals use these and the FH6 list.' }))),
     h('div', { class: 'stock-grid' }, h('div', { class: 'stack' }, listPanel), h('div', { class: 'stack' }, mine, missing)));
 }
@@ -1927,8 +1993,8 @@ async function renderSettings(root) {
   });
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow', text: 'REFERENCE / SETTINGS' }),
-      h('h1', {}, 'Garage ', h('span', { text: 'settings.' })))),
+      h('div', { class: 'eyebrow', text: 'This PC' }),
+      h('h1', {}, 'Settings'))),
     h('div', { class: 'stack' },
       h('section', { class: 'panel panel-pad' },
         h('div', { class: 'switch-row' },
@@ -1937,7 +2003,7 @@ async function renderSettings(root) {
           h('span', { class: 'switch' }, toggle, h('i')))),
       cap ? capturePanel(cap) : null,
       h('section', { class: 'panel panel-pad' },
-        h('span', { class: 'panel-kicker', text: 'CONNECTIONS' }),
+        h('span', { class: 'panel-kicker', text: 'Connections' }),
         h('dl', { class: 'kv' },
           h('dt', { text: 'Matsumi board' }), h('dd', { text: st.board.available ? `${st.board.runs} runs, ${st.board.cars} cars, from ${st.board.source === 'api' ? st.matsumiUrl : 'its runs file (Matsumi not running)'}` : st.board.reason }),
           h('dt', { text: 'Matsumi URL' }), h('dd', { text: st.matsumiUrl }),
@@ -1945,7 +2011,7 @@ async function renderSettings(root) {
           h('dt', { text: 'Tune URL' }), h('dd', { text: st.tune.url })),
         h('div', { class: 'result-actions' }, h('button', { type: 'button', class: 'ghost-btn', onclick: async () => { state.status = await api('/api/status?fresh=1'); updateChrome(); render(); toast('Board re-read.'); } }, icon('reset'), 'Re-read the board'))),
       h('section', { class: 'panel panel-pad' },
-        h('span', { class: 'panel-kicker', text: 'KEYBOARD' }),
+        h('span', { class: 'panel-kicker', text: 'Keyboard' }),
         h('div', { class: 'keys-list' },
           h('kbd', { text: 'R' }), h('span', { text: 'Re-spec mode (in the garage)' }),
           h('kbd', { text: 'S' }), h('span', { text: 'From-stock mode (in the garage)' }),
@@ -2006,8 +2072,8 @@ async function renderTelemetry(root) {
   root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Tuning in…'));
   await refreshStatus();
   const head = h('div', { class: 'page-head' }, h('div', {},
-    h('div', { class: 'eyebrow', text: 'CAPTURE / FH6 DATA OUT' }),
-    h('h1', {}, 'Tele', h('span', { text: 'metry.' })),
+    h('div', { class: 'eyebrow', text: 'From FH6 Data Out' }),
+    h('h1', {}, 'Telemetry'),
     h('p', { text: 'Every build FH6\'s Data Out showed while you drove for more than 2 seconds: car, class, PI, drivetrain and the most power and torque seen. Power is what the car made at that moment, so floor it on a straight to get its peak.' })));
   const statusEl = h('p', { class: 'status-line', 'aria-live': 'polite' });
   const body = h('div', { class: 'stack' });
@@ -2020,7 +2086,7 @@ async function renderTelemetry(root) {
     const rows = data.sightings.map((s) => h('tr', {},
       h('td', { class: 't', text: when(s.lastSeen) }),
       h('td', { class: 'car' }, s.car ? s.car.car : h('span', { class: 'muted', text: `Ordinal ${s.ordinal}` }),
-        s.car?.source === 'built-in' ? h('span', { class: 'tag guess', title: 'Known ordinal shipped with Garage', text: 'KNOWN' }) : null),
+        s.car?.source === 'built-in' ? h('span', { class: 'tag guess', title: 'Known ordinal shipped with Garage', text: 'Known' }) : null),
       h('td', {}, classChip(s.carClass, s.pi)),
       h('td', { text: s.drivetrain }),
       h('td', { class: 'mono', text: String(s.cylinders) }),
@@ -2030,14 +2096,14 @@ async function renderTelemetry(root) {
       h('td', { class: 'row-actions' }, readOnly() ? null : h('button', { type: 'button', class: 'ghost-btn', onclick: () => openOrdinalDialog(s.ordinal, s.car?.car ?? '', draw) }, s.car?.source === 'linked' ? 'Change car' : 'Link car'))));
     fill(body,
       last ? h('section', { class: 'panel panel-pad' },
-        h('span', { class: 'panel-kicker', text: data.status.raceOn ? 'DRIVING NOW' : 'LAST CAR SEEN' }),
+        h('span', { class: 'panel-kicker', text: data.status.raceOn ? 'Driving now' : 'Last car seen' }),
         h('h2', { text: last.car?.car ?? `Car ordinal ${last.ordinal}` }),
         h('p', {}, classChip(last.carClass, last.pi), ` ${last.drivetrain} · ${last.cylinders} cylinders · ordinal ${last.ordinal}`)) : null,
       h('section', { class: 'panel panel-pad' },
-        h('span', { class: 'panel-kicker', text: `BUILD SIGHTINGS · ${data.sightings.length}` }),
+        h('span', { class: 'panel-kicker', text: `Build sightings: ${data.sightings.length}` }),
         data.sightings.length
           ? h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table' },
-            h('thead', {}, h('tr', {}, ['LAST SEEN', 'CAR', 'PI', 'DRIVE', 'CYL', 'PEAK POWER', 'PEAK TORQUE', 'SEEN', ''].map((t) => h('th', { scope: 'col', text: t })))),
+            h('thead', {}, h('tr', {}, ['Last seen', 'Car', 'PI', 'Drive', 'Cylinders', 'Peak power', 'Peak torque', 'Seen', ''].map((t) => h('th', { scope: 'col', text: t })))),
             h('tbody', {}, rows)))
           : h('p', { text: data.status.enabled ? 'Nothing yet. Drive for a few seconds with Data Out on.' : 'Nothing yet. Switch telemetry on in Settings, then drive.' })));
   };
@@ -2078,7 +2144,7 @@ function openOrdinalDialog(ordinal, current, onSaved) {
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(find, 180); });
   dlg.append(h('div', { class: 'spec-form' },
     h('div', { class: 'spec-head' },
-      h('span', { class: 'panel-kicker', text: 'LINK A CAR' }),
+      h('span', { class: 'panel-kicker', text: 'Link a car' }),
       h('h2', { id: 'ord-title', text: `Which car is ordinal ${ordinal}?` }),
       h('p', { text: 'Data Out sends a number for each car, not its name. Pick it once from the FH6 list and Garage remembers it (data/ordinals.json).' })),
     h('div', { class: 'fh6-search' }, search, results),
@@ -2108,10 +2174,10 @@ async function renderParts(root) {
 
   const carPanels = data.cars.map((c) => h('section', { class: 'panel panel-pad' },
     h('div', { class: 'panel-title-row' },
-      h('div', {}, h('span', { class: 'panel-kicker', text: `${c.parts.length} PART${c.parts.length === 1 ? '' : 'S'} SEEN` }), h('h2', {}, c.car, ' ', classChip(c.stockClass, c.stockPi))),
+      h('div', {}, h('span', { class: 'panel-kicker', text: `${c.parts.length} part${c.parts.length === 1 ? '' : 's'} seen` }), h('h2', {}, c.car, ' ', classChip(c.stockClass, c.stockPi))),
       h('small', { class: 'muted', text: `Garage compares as ${c.assumed.drivetrain}, ${aspirationLabel(c.assumed.aspiration).toLowerCase()}` })),
     h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table parts-table' },
-      h('thead', {}, h('tr', {}, ['PART', 'LEVEL', 'PRICE', 'EFFECT', 'PI WITH IT', 'SEEN', 'GARAGE NOW', 'REAL − GARAGE'].map((t) => h('th', { scope: 'col', text: t })))),
+      h('thead', {}, h('tr', {}, ['Part', 'Level', 'Price', 'Effect', 'PI with it', 'Seen', 'Garage now', 'Real minus Garage'].map((t) => h('th', { scope: 'col', text: t })))),
       h('tbody', {}, c.parts.map((p) => {
         const o = p.latest ?? {};
         const g = p.garage;
@@ -2122,7 +2188,7 @@ async function renderParts(root) {
           h('td', { class: 'mono', text: effectText(o.effect), title: o.note ?? '' }),
           h('td', {}, o.piAfter ? classChip(o.classAfter, o.piAfter) : '—', ' ', h('span', { class: 'mono', text: o.piDelta === null || o.piDelta === undefined ? '' : signedPi(o.piDelta) })),
           h('td', { class: 'mono', title: p.observations.map((x) => `${when(x.at)} · ${x.source}${x.file ? ` · ${x.file}` : ''}`).join('\n'), text: `×${p.count} · ${o.source ?? ''}` }),
-          h('td', {}, g ? [h('span', { class: 'mono', text: `${cr(g.credits)} · ${signedPi(g.pi)}` }), h('small', { class: 'block muted', text: `${g.categoryLabel}: ${g.label}` }), g.lumped ? h('span', { class: 'tag guess', title: 'Garage prices the whole category as one part', text: 'WHOLE CATEGORY' }) : null] : h('span', { class: 'muted', text: 'Not in Garage' })),
+          h('td', {}, g ? [h('span', { class: 'mono', text: `${cr(g.credits)} · ${signedPi(g.pi)}` }), h('small', { class: 'block muted', text: `${g.categoryLabel}: ${g.label}` }), g.lumped ? h('span', { class: 'tag guess', title: 'Garage prices the whole category as one part', text: 'Whole category' }) : null] : h('span', { class: 'muted', text: 'Not in Garage' })),
           h('td', { class: 'mono gap-cell' }, p.gap ? [
             h('span', { class: p.gap.credits === null ? '' : Math.abs(p.gap.credits) > 1500 ? 'd-bad' : 'd-good', text: p.gap.credits === null ? '—' : `${signed(p.gap.credits)} CR` }),
             h('span', { class: p.gap.pi === null ? '' : Math.abs(p.gap.pi) > 3 ? 'd-bad' : 'd-good', text: p.gap.pi === null ? '' : ` · ${signedPi(p.gap.pi)} PI` }),
@@ -2133,10 +2199,10 @@ async function renderParts(root) {
   // for the model rework in #32 only: Garage's PI maths doesn't use it.
   const pairPanels = (data.piPairs ?? []).map((g) => h('section', { class: 'panel panel-pad' },
     h('div', { class: 'panel-title-row' },
-      h('div', {}, h('span', { class: 'panel-kicker', text: `REAL PI VS GARAGE · ${g.rows.length} BUILD${g.rows.length === 1 ? '' : 'S'}` }), h('h2', { text: g.car })),
+      h('div', {}, h('span', { class: 'panel-kicker', text: `Real PI against Garage: ${g.rows.length} BUILD${g.rows.length === 1 ? '' : 'S'}` }), h('h2', { text: g.car })),
       h('small', { class: 'muted', text: g.meanGap === null ? 'Every reading cleared' : `Game − Garage, on average: ${signed(g.meanGap, 1)} PI` })),
     h('div', { class: 'table-wrap' }, h('table', { class: 'history capture-table pairs-table' },
-      h('thead', {}, h('tr', {}, ['SAVED', 'PARTS FITTED', 'GARAGE SAID', 'GAME', 'GAP', 'FROM'].map((t) => h('th', { scope: 'col', text: t })))),
+      h('thead', {}, h('tr', {}, ['Saved', 'Parts fitted', 'Garage said', 'Game', 'Gap', 'From'].map((t) => h('th', { scope: 'col', text: t })))),
       h('tbody', {}, g.rows.map((r) => h('tr', { class: r.cleared ? 'cleared' : '', title: r.cleared ? 'Cleared afterwards: left out of the average' : '' },
         h('td', { class: 't', text: when(r.at) }),
         h('td', { class: 'parts-fitted', text: r.parts?.length ? r.parts.map((p) => p.label).join(', ') : 'Stock' }),
@@ -2146,7 +2212,7 @@ async function renderParts(root) {
         h('td', { class: 'mono', text: `${r.source === 'telemetry' ? 'Data Out' : 'typed in'}${r.cleared ? ' · cleared' : ''}` }))))))));
 
   const review = data.review.length ? h('section', { class: 'panel panel-pad' },
-    h('span', { class: 'panel-kicker', text: `NEEDS A LOOK · ${data.review.length}` }),
+    h('span', { class: 'panel-kicker', text: `Needs a look: ${data.review.length}` }),
     h('p', { text: 'The reader wasn\'t sure about these screenshots, so nothing was saved from them. Check the values and save, or dismiss.' }),
     h('div', { class: 'spec-list' }, data.review.map((r) => h('div', { class: 'spec-item' },
       h('div', { class: 'grow' },
@@ -2160,8 +2226,8 @@ async function renderParts(root) {
 
   root.replaceChildren(
     h('div', { class: 'page-head' }, h('div', {},
-      h('div', { class: 'eyebrow', text: 'CAPTURE / REAL PART PRICES' }),
-      h('h1', {}, 'Parts ', h('span', { text: 'data.' })),
+      h('div', { class: 'eyebrow', text: 'Real part prices' }),
+      h('h1', {}, 'Parts data'),
       h('p', { text: 'Real FH6 prices and PI, one part at a time on the stock car, read from your upgrade-shop screenshots or typed in. The last column is how far Garage\'s current model is off. Collecting only: Garage\'s prices don\'t change yet.' }))),
     h('p', { class: `status-line${shots.error ? ' bad' : ''}`, text: screenshotLine(shots) }),
     h('div', { class: 'stack' }, review, ...carPanels, ...pairPanels, ro ? null : form.el));
@@ -2195,7 +2261,7 @@ function manualForm(onSaved) {
     } catch (e2) { err.textContent = e2.message; }
   };
   const el = h('section', { class: 'panel panel-pad', id: 'parts-form' }, h('form', { class: 'spec-form flat', onsubmit: submit, novalidate: true },
-    h('div', {}, h('span', { class: 'panel-kicker', text: 'PASTE VALUES' }), title,
+    h('div', {}, h('span', { class: 'panel-kicker', text: 'Paste values' }), title,
       h('p', { text: 'One part fitted to the stock car: its price, its effect and the PI shown with just that part. Use this when a screenshot can\'t be read.' })),
     h('div', { class: 'spec-row' }, field('pm-car', 'Car', f.car), field('pm-stock', 'Stock PI', f.stockPi)),
     h('div', { class: 'spec-row' }, field('pm-part', 'Part', f.part), field('pm-level', 'Level', f.level)),
@@ -2265,7 +2331,7 @@ function capturePanel(cap) {
     shotToggle.addEventListener('change', () => put({ screenshots: { enabled: shotToggle.checked } }, (n) => (n.screenshots.watching ? 'Watching for new screenshots.' : n.screenshots.error || 'Screenshot reading off.')));
     const folderIn = h('input', { id: 'set-folder', maxlength: '260', value: sh.folder, placeholder: c.screenshots.folderIsDefault ? c.screenshots.folder : 'Game Bar\'s Captures folder', disabled: ro || null });
     fill(panel,
-      h('span', { class: 'panel-kicker', text: 'DATA CAPTURE (REAL FH6 PRICES AND PI)' }),
+      h('span', { class: 'panel-kicker', text: 'Data capture (real FH6 prices and PI)' }),
       ro ? h('p', { class: 'muted', text: 'Read-only here: change these on the PC.' }) : null,
       h('div', { class: 'switch-row' },
         h('div', {}, h('label', { for: 'set-telemetry' }, h('strong', { text: 'FH6 Data Out telemetry' })),

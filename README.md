@@ -6,7 +6,7 @@ A car-building draft game played on your own Matsumi Climb data. Every car on yo
 
 It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https://github.com/Jessplayz2021): Matsumi (the run board), Tune (the tuning calculator), Garage Draft and a hub that ties them together. Each one runs on your own PC, listens only on `127.0.0.1` and needs nothing but Node.
 
-![The lobby: the mode picker, then a daily or a random deal](docs/screenshots/lobby.png)
+![The home screen: your showroom car on a turntable, the mode picker, then a daily or a random deal](docs/screenshots/lobby.png)
 
 ## Features
 
@@ -22,6 +22,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **The game's own PI** on a build, when it differs from Garage's prediction: it drives the class and cap checks, with Garage's figure and the gap beside it. See [Real PI from the game](#real-pi-from-the-game).
 - **Verified FH6 data:** real part prices and PI for cars that have been measured in the game, used instead of Garage's estimates and labelled ✓ verified or ≈ estimated on every option. Swaps are per car. See [Verified FH6 data](#verified-fh6-data).
 - **Data capture** (off by default): real FH6 part prices and PI from the game's Data Out telemetry and your upgrade-shop screenshots, to check Garage's estimates against. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
+- **A showroom car** turning on the home screen: pick the R34 Z-tune or the M-Spec, and it's remembered. It's only for show; the cars you draft come from your board.
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
 
@@ -33,7 +34,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 |---|---|
 | ![Predicted time from the real run, band and board placement](docs/screenshots/predict.png) | ![Time against PI with the fitted curve](docs/screenshots/model.png) |
 
-<img src="docs/screenshots/phone.png" alt="The lobby on a phone-sized screen" width="280">
+<img src="docs/screenshots/phone.png" alt="The home screen on a phone-sized screen" width="280">
 
 The screenshots use the test fixture board (`tests/fixtures/runs.json`, with a few made-up status labels) and a throwaway data file.
 
@@ -397,7 +398,7 @@ lib/partsdata.mjs      observed parts, the #32 J50 seed, and Garage's closest op
 lib/verified.mjs       verified FH6 data per car and part, with sources; swap lists; the verified/estimated labels (shared with the browser)
 lib/jsonfile.mjs       small JSON files: atomic writes with rename retry, write queue
 scripts/ocr.ps1        Windows.Media.Ocr on one image, printed as JSON lines
-public/                index.html, app.css, app.js - no framework, no build step
+public/                index.html, app.js, the styles (app.css, menu.css, pages.css), fonts/ (Saira, SIL Open Font License), cars/ (the showroom pictures) - no framework, no build step
 tests/                 node:test suite (fake Matsumi, fake Tune lib, fake fetch for FH6; never the real ones)
 tests/fixtures/no-real-apps.mjs  loaded by every test file: refuses any connection to ports 4173-4204
                        or off this PC, and fails the file if one is tried
