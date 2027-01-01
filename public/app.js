@@ -5,6 +5,7 @@ import { resolveOptions, computeBuild, stockChoices, startChoices, limitsFor, lo
 import { formatTime, parseTime } from '/lib/time.mjs';
 import { ACHIEVEMENTS, shareCard, formatDelta, GAME_LABEL, callRecord } from '/lib/achievements.mjs';
 import { validateStockSpec, DRIVETRAIN_CHOICES } from '/lib/stockspecs.mjs';
+import { makerOf, standLines } from '/lib/brands.mjs';
 import { classForPi, CLASSES } from '/lib/classes.mjs';
 import { localAppHref, tuneHref } from '/lib/links.mjs';
 import { realPiState, applyRealPi, draftWithRealPi, lockInPi, checkChoiceReal, gapLine, REAL_PI_MIN, REAL_PI_MAX } from '/lib/realpi.mjs';
@@ -557,6 +558,53 @@ function turntable(stats) {
     stats);
 }
 
+/** The build screen's stand (#239): the dealt car's maker in 3D, as your own badge picture when there is one. */
+function brandStand(carName) {
+  const maker = makerOf(carName);
+  const lines = standLines(maker?.name ?? carName);
+  // The text has to fit the stand, so longer names come out smaller. A capital is about 0.62 em wide.
+  const size = Math.round(Math.min(lines.length > 1 ? 80 : 108, 372 / (0.62 * Math.max(...lines.map((l) => l.length)))));
+  const solid = h('div', { class: 'brand-solid' }, slices(() => h('span', { class: 'brand-word' }, lines.map((l) => h('b', { text: l })))));
+  solid.style.fontSize = `${size}px`;
+  if (maker) loadBadge(maker.id).then((src) => {
+    if (!src) return;
+    solid.classList.add('badge');
+    solid.replaceChildren(...slices(() => h('img', { src, alt: '' })));
+  });
+  // The car's full name is right beside it as real text, so this copy is only decoration.
+  return h('div', { class: 'brand-stage', 'aria-hidden': 'true' }, h('div', { class: 'stand' }), h('div', { class: 'brand-turn' }, solid));
+}
+
+/** One flat shape, stacked front to back to make it solid. The last one is the front face. */
+function slices(make, n = 20) {
+  return Array.from({ length: n }, (_, i) => {
+    const el = make();
+    el.classList.add('slice');
+    if (i === n - 1) el.classList.add('front');
+    el.style.transform = `translate(-50%, -50%) translateZ(${(i - n / 2) * 1.3}px)`;
+    return el;
+  });
+}
+
+/** Your badge picture for this maker as a data: URL, or null. Fetched once, however many slices use it. */
+async function loadBadge(id) {
+  try {
+    const res = await fetch(`/badges/${id}.png`);
+    if (res.status !== 200) return null;
+    const blob = await res.blob();
+    const src = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    const test = new Image();
+    test.src = src;
+    await test.decode(); // a damaged picture throws here, and the name stays
+    return src;
+  } catch { return null; }
+}
+
 // ---------- the deal ----------
 
 function respecCardEl(c, i) {
@@ -754,6 +802,7 @@ function draftSelected() {
   state.choices = startChoices(car);
   savePlay();
   go('play');
+  window.scrollTo(0, 0); // the deal's button is low on a phone; start the build at the car
 }
 
 // ---------- build ----------
@@ -820,7 +869,7 @@ function renderBuild(root) {
 
   const kicker = respec ? `Re-spec, ${d.mode === 'daily' ? `daily ${d.date}` : 'free'}` : `From stock, ${d.mode === 'daily' ? `daily ${d.date}` : 'free'}`;
   const stage = h('section', { class: 'build-stage', 'aria-label': 'The build' },
-    h('div', { class: 'build-name' },
+    h('div', { class: 'build-top' }, h('div', { class: 'build-name' },
       h('p', { class: 'build-kicker', text: kicker }),
       h('h1', { text: car.car }),
       h('p', { class: 'job' }, respec
@@ -828,7 +877,7 @@ function renderBuild(root) {
         : ['Build it up to ', h('b', { text: d.cap.label })]),
       h('div', { class: 'rail-tags' }, respec ? [classChip(car.currentClass, car.currentPi), h('span', { class: 'card-arrow', 'aria-hidden': 'true', text: '→' })] : null, h('span', { id: 'rail-class' }), dtTag(car), h('span', { class: 'tag', id: 'rail-dt' })),
       respec ? h('div', { class: 'rail-real' }, 'Real time ', h('b', { text: formatTime(car.realMs) }), ` at ${car.currentClass} ${car.currentPi}`, car.status ? h('span', { class: 'muted', text: `, “${car.status}”` }) : null) : null,
-      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null),
+      !respec && !car.board ? h('div', { class: 'rail-real muted', text: 'No Matsumi time for this car yet.' }) : null), brandStand(car.car)),
     h('div', { class: 'meter big', id: 'meter-pi' },
       h('div', { class: 'meter-head' }, h('span', { text: respec ? 'PI against the target' : 'PI against the cap' }), h('strong', { id: 'pi-text' })),
       h('div', { class: `bar${respec ? ' windowed' : ''}`, role: 'meter', id: 'pi-bar', 'aria-label': respec ? `Performance index; target ${t.min} to ${t.pi}` : 'Performance index', 'aria-valuemin': String(respec ? Math.min(t.min, car.currentPi) : car.basePi), 'aria-valuemax': String(respec ? Math.max(t.pi, car.currentPi) : d.cap.pi) },

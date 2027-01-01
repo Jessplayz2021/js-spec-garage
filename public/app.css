@@ -106,6 +106,8 @@ kbd { display: inline-block; font: inherit; font-weight: 800; font-size: 15px; l
   .cat-head { grid-template-columns: 180px minmax(0, 1fr) auto; }
   .cat-pips { display: none; }
   .show-car { transform: translate(-50%, -50%) scale(1); }
+  .build-top { grid-template-columns: minmax(0, 1fr); }
+  .brand-stage { max-width: 380px; width: 100%; margin: 0 auto; height: 200px; }
   .stand { height: 170px; }
 }
 @media (max-width: 1000px) {
@@ -116,6 +118,7 @@ kbd { display: inline-block; font: inherit; font-weight: 800; font-size: 15px; l
   .mode-card.daily { margin-left: 0; padding-left: 20px; clip-path: none; }
   .cat.open .cat-head { margin-left: 0; padding-left: 14px; clip-path: none; }
   .build-stage, .build-more { padding-inline: var(--side); }
+  .build-top { grid-template-columns: minmax(0, 1fr) minmax(0, 340px); }
   .build-more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cat-pips { display: flex; }
   .cat-head { grid-template-columns: 190px minmax(0, 1fr) auto 80px; }
@@ -137,6 +140,10 @@ kbd { display: inline-block; font: inherit; font-weight: 800; font-size: 15px; l
   .stage { min-height: 540px; }
   .stage-name h2, .build-name h1 { font-size: 34px; }
   .stage-name p { font-size: 18px; }
+  .build-top { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .brand-stage { height: 172px; }
+  .brand-stage .stand { top: 50%; height: 66px; }
+  .brand-turn { transform: rotateX(-6deg) scale3d(0.82, 0.82, 0.82); }
   .stand { top: 33%; height: 104px; box-shadow: 0 12px 0 #0a1838, 0 14px 0 var(--cool); }
   .show-car { top: calc(33% + 10px); transform: translate(-50%, -50%) scale(0.6); }
   .car-picker { bottom: 172px; gap: 8px; }

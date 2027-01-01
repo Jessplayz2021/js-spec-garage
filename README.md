@@ -23,6 +23,7 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 - **Verified FH6 data:** real part prices and PI for cars that have been measured in the game, used instead of Garage's estimates and labelled ✓ verified or ≈ estimated on every option. Swaps are per car. See [Verified FH6 data](#verified-fh6-data).
 - **Data capture** (off by default): real FH6 part prices and PI from the game's Data Out telemetry and your upgrade-shop screenshots, to check Garage's estimates against. See [Data capture](#data-capture-real-fh6-part-prices-and-pi).
 - **A showroom car** turning on the home screen: pick the R34 Z-tune or the M-Spec, and it's remembered. It's only for show; the cars you draft come from your board.
+- **The car's maker in 3D** on the build screen, or your own badge picture. See [Your own badges](#your-own-badges).
 - Opt-in logging of finished drafts back to Matsumi, one click per run.
 - Works on a phone-sized screen, and optionally over your own Tailscale tailnet.
 
@@ -37,6 +38,14 @@ It's part of the **JS Spec** family of small local apps by [Jessplayz2021](https
 <img src="docs/screenshots/phone.png" alt="The home screen on a phone-sized screen" width="280">
 
 The screenshots use the test fixture board (`tests/fixtures/runs.json`, with a few made-up status labels) and a throwaway data file.
+
+## Your own badges
+
+The build screen has a stand with the car's maker on it in 3D letters. To show a badge instead, put a PNG in `data\badges\` inside Garage's folder (make the folder if it isn't there), named after the maker in small letters with dashes for spaces: `audi.png`, `aston-martin.png`, `mercedes-benz.png`. The full list of names is at the top of `lib/brands.mjs`. Open the build screen again and it's there.
+
+- **Use a see-through background**, or you'll get a 3D square. The biggest it takes is 2 MB and 2048 pixels a side. Anything else is ignored and the name shows instead.
+- **If the name on your board doesn't say who made the car,** Garage checks a short list of models (488 is a Ferrari). If that doesn't settle it, the stand shows the car's own name.
+- **Garage only reads the folder.** It never downloads, changes or deletes a badge, and git ignores the folder. Car badges are trademarks, so keep them out of the repo and out of public screenshots.
 
 ## Run it
 
@@ -396,6 +405,8 @@ lib/shopocr.mjs        reads upgrade-shop OCR text into an observation; the manu
 lib/ocr.mjs            runs scripts/ocr.ps1 (Windows OCR) through PowerShell; the only child process
 lib/partsdata.mjs      observed parts, the #32 J50 seed, and Garage's closest option for each part
 lib/verified.mjs       verified FH6 data per car and part, with sources; swap lists; the verified/estimated labels (shared with the browser)
+lib/brands.mjs         which maker built a car, from its name (shared with the browser)
+lib/badges.mjs         reads your own badge pictures from data/badges/
 lib/jsonfile.mjs       small JSON files: atomic writes with rename retry, write queue
 scripts/ocr.ps1        Windows.Media.Ocr on one image, printed as JSON lines
 public/                index.html, app.js, the styles (app.css, menu.css, pages.css), fonts/ (Saira, SIL Open Font License), cars/ (the showroom pictures) - no framework, no build step
