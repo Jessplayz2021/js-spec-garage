@@ -176,6 +176,7 @@ details.table-view .table-wrap { max-height: 320px; overflow: auto; margin-top: 
 
 @media (prefers-reduced-motion: reduce) {
   .show-car { animation: none !important; }
+  .brand-solid { animation: none !important; transform: rotateY(-28deg); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
   .fx-layer { display: none; }
 }

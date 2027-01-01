@@ -20,6 +20,7 @@ import { loadBoard, logRun, checkMatsumiUrl, resolveMatsumiFile, matsumiLocator,
 import { loadTuneLib, tuneSheet, tuneInputFor, DEFAULT_TUNE_LIB, DEFAULT_TUNE_URL } from './lib/tunebridge.mjs';
 import { loadRemote, remoteGate, remoteBanner, PRIVATE_MESSAGE, REMOTE_OFF } from './lib/remote.mjs';
 import { Capture } from './lib/capture.mjs';
+import { readBadge } from './lib/badges.mjs';
 import { validateRealPi, makeRealPi, makePair, realPiState, applyRealPi, draftWithRealPi, draftAtLockIn, telemetryOffer, pairsByCar, REAL_PI_SOURCES, TELEMETRY_WINDOW_MS } from './lib/realpi.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +53,7 @@ const STATIC = {
   '/lib/links.mjs': ['lib/links.mjs', JS],
   '/lib/realpi.mjs': ['lib/realpi.mjs', JS],
   '/lib/verified.mjs': ['lib/verified.mjs', JS],
+  '/lib/brands.mjs': ['lib/brands.mjs', JS],
 };
 
 const SECURITY_HEADERS = {
@@ -148,6 +150,7 @@ export function createServer({
   fh6File = DEFAULT_FH6_FILE,
   fh6Fetch = globalThis.fetch,
   capture = null,
+  badgeDir = null,
 }) {
   // A fixed URL, or an async function that finds Matsumi each time (matsumiLocator).
   const matsumiAt = typeof matsumiUrl === 'function' ? matsumiUrl : async () => matsumiUrl;
@@ -188,6 +191,13 @@ export function createServer({
 
       if (url.pathname === '/health' && req.method === 'GET') return send(res, 200, { ok: true, app: APP });
       if (url.pathname.startsWith('/api/')) return await api(req, res, url, remoteReq);
+
+      // Your own badge pictures (#239). No picture is a normal answer, not an error.
+      const badge = /^\/badges\/([a-z-]{1,30})\.png$/.exec(url.pathname);
+      if (badge && req.method === 'GET') {
+        const png = await readBadge(badgeDir, badge[1]);
+        return png ? send(res, 200, png, 'image/png') : send(res, 204, '');
+      }
 
       const entry = STATIC[url.pathname];
       if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
@@ -686,7 +696,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const remote = loadRemote();
   const capture = await new Capture({ dataDir: path.dirname(path.resolve(dataFile)), store }).load();
   const cap = await capture.apply();
-  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote, fh6File, capture });
+  const server = createServer({ store, board, tune: async () => tune, matsumiUrl, tuneUrl, remote, fh6File, capture, badgeDir: path.join(path.dirname(path.resolve(dataFile)), 'badges') });
   const fh6 = await loadFh6(fh6File);
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is busy - Garage is probably already running. Try http://127.0.0.1:${PORT}\n`);
